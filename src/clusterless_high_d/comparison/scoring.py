@@ -301,10 +301,13 @@ class ReferenceCache:
 def refit_reference_key(
     candidate: Candidate, recording_fingerprint: str, split: HeldOutSplit, package_digest: str
 ) -> str:
-    """Cache key of a refit reference."""
+    """Cache key of a refit reference (includes the JAX matmul precision in effect)."""
+    import jax
+
     return json.dumps(
         {
             "data": recording_fingerprint,
+            "matmul_precision": str(jax.config.jax_default_matmul_precision),
             "fold": [split.fold, split.n_folds, split.scheme],
             "reference": candidate.refit_flat().canonical,
             "package": package_digest,
