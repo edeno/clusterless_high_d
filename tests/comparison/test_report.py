@@ -102,7 +102,7 @@ def test_markdown_report(tmp_path):
     )
     # probe vs mark GLM: +14.1, +14.7, -4.6 -> mean 8.1, 2 of 3 folds better
     assert "frozen vs frozen | 8.1 ± 6.3 | 2/3 | f0: +14.1, f1: +14.7, f2: -4.6" in text
-    assert "| rs58 | `markglm:32` | 1 | 200.60 | 200.40 | +0.20 |" in text
+    assert "| rs58 | `markglm:32` | highest | 1 | 200.60 | 200.40 | +0.20 |" in text
     assert "## Identity and multiunit information" in text and "101.0 ± 0.6" in text
 
 

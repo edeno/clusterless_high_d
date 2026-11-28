@@ -222,15 +222,21 @@ def markdown_report(
         "",
         "## Information per fold (nats/s)",
         "",
-        "| dataset | candidate | build | " + " | ".join(f"fold {f}" for f in all_folds) + " |",
-        "|" + "---|" * (3 + len(all_folds)),
+        "| dataset | candidate | build | precision | "
+        + " | ".join(f"fold {f}" for f in all_folds)
+        + " |",
+        "|" + "---|" * (4 + len(all_folds)),
     ]
     for key in keys:
         group = groups[key]
         cells = [
             f"{group[f]['information_per_second']:.1f}" if f in group else "" for f in all_folds
         ]
-        lines.append(f"| {key.dataset} | `{key.text}` | {key.build} | " + " | ".join(cells) + " |")
+        lines.append(
+            f"| {key.dataset} | `{key.text}` | {key.build} | {key.precision} | "
+            + " | ".join(cells)
+            + " |"
+        )
 
     cross = [
         (k, f, r) for k in keys for f, r in sorted(groups[k].items()) if len(r["references"]) > 1
@@ -240,17 +246,17 @@ def markdown_report(
             "",
             "## Reference cross-check (information nats/s by reference)",
             "",
-            "| dataset | candidate | fold | "
+            "| dataset | candidate | precision | fold | "
             + " | ".join(["frozen", "refit", "frozen − refit"])
             + " |",
-            "|---|---|---|---|---|---|",
+            "|---|---|---|---|---|---|---|",
         ]
         for key, fold, record in cross:
             refs = record["references"]
             frozen = refs.get("frozen", {}).get("information_per_second", np.nan)
             refit = refs.get("refit", {}).get("information_per_second", np.nan)
             lines.append(
-                f"| {key.dataset} | `{key.text}` | {fold} | {frozen:.2f} | {refit:.2f} | {frozen - refit:+.2f} |"
+                f"| {key.dataset} | `{key.text}` | {key.precision} | {fold} | {frozen:.2f} | {refit:.2f} | {frozen - refit:+.2f} |"
             )
 
     decomposed = [
