@@ -249,6 +249,31 @@ def test_run_end_to_end_writes_a_complete_record(registry, tmp_path):
     assert diagnostics["mark_density"]["identical"] == [True, True]
     # resuming: the same job is skipped
     assert main(args) == SKIPPED_EXIT_CODE
+    # scoring the saved model reproduces the fitted run, and records which pickle it was
+    loaded = ["run", "--dataset", "sim", "--fold", "1", "--candidate", "markglm:3"]
+    loaded += ["--results-root", str(root), "--registry", str(registry)]
+    loaded += ["--load-model", str(run_dir / "model.pkl")]
+    assert main(loaded) == 0
+    again = json.loads(
+        (
+            Job(
+                dataset="sim",
+                fold=1,
+                candidate="markglm:3",
+                registry=str(registry),
+                load_model=str(run_dir / "model.pkl"),
+            ).run_dir(root)
+            / "result.json"
+        ).read_text()
+    )
+    assert again["information_per_second"] == pytest.approx(
+        record["information_per_second"], abs=1e-9
+    )
+    assert len(again["provenance"]["loaded_model"]["sha256"]) == 64
+    wrong = ["run", "--dataset", "sim", "--fold", "1", "--candidate", "kde:24:2.0"]
+    wrong += ["--results-root", str(root), "--registry", str(registry)]
+    with pytest.raises(ValueError, match="clusterless_mark_glm detector"):
+        main([*wrong, "--load-model", str(run_dir / "model.pkl")])
 
 
 def test_failure_is_recorded(registry, tmp_path):

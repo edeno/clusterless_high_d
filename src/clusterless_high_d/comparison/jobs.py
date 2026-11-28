@@ -288,8 +288,16 @@ def _score_job(job: Job, run_dir: Path) -> dict[str, Any]:
     )
     detector = None
     if job.load_model:
+        from clusterless_high_d.comparison.data import file_sha256
+
         with open(job.load_model, "rb") as handle:
             detector = pickle.load(handle)
+        if detector.clusterless_algorithm != candidate.algorithm:
+            raise ValueError(
+                f"{job.load_model} holds a {detector.clusterless_algorithm} detector, "
+                f"not {candidate.algorithm}"
+            )
+        provenance["loaded_model"] = {"path": job.load_model, "sha256": file_sha256(job.load_model)}
         logger.info("loaded %s", job.load_model)
     cache = ReferenceCache(job.reference_cache) if job.reference_cache else None
     score = score_fold(
