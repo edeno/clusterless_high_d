@@ -40,6 +40,7 @@ class GroupKey:
     build: str  # non_local_detector tree digest, first 10 hex digits
     precision: str
     reference: str
+    folds: str  # scheme and fold count, e.g. "blocked5"
 
 
 def group_key(record: dict[str, Any]) -> GroupKey:
@@ -52,6 +53,7 @@ def group_key(record: dict[str, Any]) -> GroupKey:
         build=provenance["non_local_detector"]["tree"]["digest"][:10],
         precision=record["job"]["matmul_precision"],
         reference=record["primary_reference"],
+        folds=f"{record['scheme']}{record['n_folds']}",
     )
 
 
@@ -146,17 +148,18 @@ def markdown_report(
     baseline_canonical = parse_candidate(baseline).canonical if baseline else None
     lines = [f"# {title}", ""]
     lines += [
-        "Primary score: held-out marginal log likelihood minus the same model's position-free "
+        "Rows never pool across datasets, builds, precisions, primary references or fold "
+        "schemes. Primary score: held-out marginal log likelihood minus the same model's position-free "
         "reference (`frozen`: the fitted mixture with each component's rate map replaced by its "
         "training-trajectory mean; `refit`: the family refit without spatial tuning), nats/s. "
         "Mean ± SE over folds. `build` is the `non_local_detector` source-tree digest.",
         "",
         "## Summary",
         "",
-        "| dataset | candidate | build | precision | reference | folds | "
+        "| dataset | candidate | build | precision | reference | scheme | folds | "
         + " | ".join(c[1] for c in SUMMARY_COLUMNS)
         + " |",
-        "|" + "---|" * (6 + len(SUMMARY_COLUMNS)),
+        "|" + "---|" * (7 + len(SUMMARY_COLUMNS)),
     ]
     for key in keys:
         group = groups[key]
@@ -167,7 +170,7 @@ def markdown_report(
             cells.append(_format(*mean_se(values), digits) if not np.all(np.isnan(values)) else "–")
         lines.append(
             f"| {key.dataset} | `{key.text}` | {key.build} | {key.precision} | {key.reference} | "
-            f"{','.join(map(str, folds))} | " + " | ".join(cells) + " |"
+            f"{key.folds} | {','.join(map(str, folds))} | " + " | ".join(cells) + " |"
         )
 
     if baseline_canonical:
@@ -175,14 +178,19 @@ def markdown_report(
             "",
             f"## Paired differences against `{baseline}`",
             "",
-            "| dataset | candidate | build | Δ info nats/s | folds better | per-fold Δ |",
-            "|---|---|---|---|---|---|",
+            "| dataset | candidate | build | references | Δ info nats/s | folds better | per-fold Δ |",
+            "|---|---|---|---|---|---|---|",
         ]
         for key in keys:
             if key.candidate == baseline_canonical:
                 continue
             candidates = [
-                k for k in groups if k.dataset == key.dataset and k.candidate == baseline_canonical
+                k
+                for k in groups
+                if k.dataset == key.dataset
+                and k.folds == key.folds
+                and k.precision == key.precision
+                and k.candidate == baseline_canonical
             ]
             same_build = [k for k in candidates if k.build == key.build]
             if not candidates:
@@ -198,6 +206,7 @@ def markdown_report(
             )
             lines.append(
                 f"| {key.dataset} | `{key.text}` | {key.build}{marker} | "
+                f"{key.reference} vs {base_key.reference} | "
                 f"{_format(difference['mean'], difference['se'])} | {difference['n_better']}/{difference['n']} | {per_fold} |"
             )
 

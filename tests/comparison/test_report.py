@@ -29,6 +29,8 @@ def _record(text, fold, info, build="a" * 64, decomposition=None, refit=None):
     return {
         "candidate": candidate.to_json(),
         "fold": fold,
+        "scheme": "blocked",
+        "n_folds": 5,
         "primary_reference": next(iter(references)),
         "information_per_second": info,
         "local_information_per_second": info - 10,
@@ -74,6 +76,9 @@ def test_builds_are_never_pooled_and_duplicates_raise():
     assert len(group_results(records)) == 2
     with pytest.raises(ValueError, match="two results"):
         group_results([_record("markglm:32", 0, 160.0), _record("markglm:32", 0, 161.0)])
+    interleaved = _record("markglm:32", 3, 150.0)
+    interleaved["scheme"] = "interleaved"
+    assert len(group_results([_record("markglm:32", 0, 160.0), interleaved])) == 2
 
 
 def test_markdown_report(tmp_path):
@@ -89,8 +94,11 @@ def test_markdown_report(tmp_path):
     loaded = load_results(tmp_path)
     assert len(loaded) == 6
     text = markdown_report(loaded, baseline="markglm:32")
-    assert "| rs58 | `markglm:32` | aaaaaaaaaa | highest | frozen | 0,1,2 | 180.4 ± 10.4" in text
+    assert (
+        "| rs58 | `markglm:32` | aaaaaaaaaa | highest | frozen | blocked5 | 0,1,2 | 180.4 ± 10.4"
+        in text
+    )
     # probe vs mark GLM: +14.1, +14.7, -4.6 -> mean 8.1, 2 of 3 folds better
-    assert "8.1 ± 6.3 | 2/3 | f0: +14.1, f1: +14.7, f2: -4.6" in text
+    assert "frozen vs frozen | 8.1 ± 6.3 | 2/3 | f0: +14.1, f1: +14.7, f2: -4.6" in text
     assert "| rs58 | `markglm:32` | 1 | 200.60 | 200.40 | +0.20 |" in text
     assert "## Identity and multiunit information" in text and "101.0 ± 0.6" in text

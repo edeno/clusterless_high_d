@@ -99,7 +99,9 @@ def decompose_information(
     component rates at the animal's position at each spike's own time for the
     spike terms, at each bin centre for the expected count, background
     ``beta q(m)`` in every spike term, ``log(bin width)`` per spike, and the
-    summed background rate in the no-spike term. ``full`` summed over
+    summed background rate in the no-spike term. A zero-rate electrode (no
+    mixture) contributes its spikes' background terms equally to every variant,
+    as the detector's background-only path does. ``full`` summed over
     electrodes plus ``background`` therefore reproduces the detector's
     held-out Local log likelihood (returned as ``detector_local_log_likelihood``
     for the check).
