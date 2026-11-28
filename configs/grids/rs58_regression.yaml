@@ -1,0 +1,20 @@
+# Regression check of the comparison harness against the November RS58 harness
+# (/cumulus/edeno/lowocc/pr271/detsel_rs58.py). Run with the PR #271 package tree first on
+# PYTHONPATH (/cumulus/edeno/lowocc/pr271/pkg/src, = non_local_detector 36f6ed02).
+#
+# Targets (fold 1, held-out 242 s):
+#   markglm:32  info vs refit flat 200.4, vs frozen flat 200.6 nats/s;
+#               identity 114.3, multiunit 72.1 nats/s (decomposition)
+#   probe:32:geom:4:none:100@noise_covariances=measured  info vs frozen flat 215.3 nats/s
+# The November runs left JAX's default matmul precision (TF32 on A100), so this grid does too.
+name: rs58-regression
+results_root: /cumulus/edeno/probe-eval/results/likelihood-comparison
+dataset: rs58_ep6
+folds: [1]
+matmul_precision: default
+candidates:
+  - candidate: markglm:32
+    diagnostics: [decomposition, per_electrode]
+    save_model: true
+  - candidate: probe:32:geom:4:none:100@noise_covariances=measured
+    save_model: true
