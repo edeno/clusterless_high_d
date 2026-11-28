@@ -3,8 +3,46 @@
 from __future__ import annotations
 
 import numpy as np
+import pytest
 
-from clusterless_high_d.cv import time_series_folds
+from clusterless_high_d.cv import contiguous_runs, fold_labels, time_series_folds
+
+
+class TestFoldLabels:
+    @pytest.mark.parametrize("n_samples", [10, 101, 600_003])
+    def test_blocked_folds_partition_into_single_blocks(self, n_samples):
+        fold = fold_labels(n_samples, 5, "blocked")
+        held = np.stack([fold == k for k in range(5)])
+        # every sample is held out by exactly one fold
+        assert np.array_equal(held.sum(axis=0), np.ones(n_samples))
+        for k in range(5):
+            assert len(contiguous_runs(held[k])) == 1, f"fold {k} is not one block"
+        sizes = held.sum(axis=1)
+        assert sizes.max() - sizes.min() <= 1
+        assert np.all(np.diff(fold) >= 0)  # folds run forward in time
+
+    def test_blocked_matches_the_reference_formula(self):
+        # The RS58 harness: np.minimum((np.arange(n) * 5) // n, 4)
+        n = 600_121
+        expected = np.minimum((np.arange(n) * 5) // n, 4)
+        assert np.array_equal(fold_labels(n, 5, "blocked"), expected)
+
+    def test_interleaved_cycles_chunks(self):
+        fold = fold_labels(100, 5, "interleaved", chunk_samples=7)
+        assert np.array_equal(fold[:14], [0] * 7 + [1] * 7)
+        for k in range(5):
+            runs = contiguous_runs(fold == k)
+            assert len(runs) >= 2
+            assert all(len(r) <= 7 for r in runs)
+
+    def test_interleaved_needs_chunk(self):
+        with pytest.raises(ValueError, match="chunk_samples"):
+            fold_labels(10, 5, "interleaved")
+
+    def test_contiguous_runs_empty_and_gaps(self):
+        assert contiguous_runs(np.zeros(5, bool)) == []
+        runs = contiguous_runs(np.array([1, 1, 0, 1, 0, 0, 1, 1, 1], bool))
+        assert [r.tolist() for r in runs] == [[0, 1], [3], [6, 7, 8]]
 
 
 class TestTimeSeriesFolds:

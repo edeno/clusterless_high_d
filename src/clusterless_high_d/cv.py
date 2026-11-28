@@ -78,6 +78,65 @@ def time_series_folds(
     return folds
 
 
+def fold_labels(
+    n_samples: int,
+    n_folds: int = 5,
+    scheme: str = "blocked",
+    chunk_samples: int | None = None,
+) -> NDArray[np.intp]:
+    """Fold index of every sample of a regular time grid.
+
+    These are the folds of the October/November held-out likelihood comparisons.
+    ``"blocked"`` gives sample ``i`` the fold ``min(i * n_folds // n_samples,
+    n_folds - 1)``: contiguous blocks whose sizes differ by at most one sample
+    (their boundaries can differ by one sample from :func:`time_series_folds`,
+    which follows ``KFold``). ``"interleaved"`` cycles contiguous chunks of
+    ``chunk_samples`` samples through the folds.
+
+    Parameters
+    ----------
+    n_samples : int
+        Number of samples (decode bins) on the grid.
+    n_folds : int, optional
+        Number of folds, by default 5.
+    scheme : {"blocked", "interleaved"}, optional
+        Fold layout, by default ``"blocked"``.
+    chunk_samples : int, optional
+        Chunk length in samples, required for ``"interleaved"``.
+
+    Returns
+    -------
+    fold : NDArray[np.intp], shape (n_samples,)
+        Fold index of each sample, in ``range(n_folds)``.
+    """
+    index = np.arange(n_samples)
+    if scheme == "blocked":
+        return np.minimum(index * n_folds // n_samples, n_folds - 1)
+    if scheme == "interleaved":
+        if chunk_samples is None:
+            raise ValueError("the interleaved scheme needs chunk_samples")
+        return (index // chunk_samples) % n_folds
+    raise ValueError(f"unknown fold scheme {scheme!r}; expected 'blocked' or 'interleaved'")
+
+
+def contiguous_runs(mask: NDArray[np.bool_]) -> list[NDArray[np.intp]]:
+    """Split the True samples of a mask into maximal runs of consecutive indices.
+
+    Parameters
+    ----------
+    mask : NDArray[np.bool_], shape (n_samples,)
+
+    Returns
+    -------
+    runs : list of NDArray[np.intp]
+        Sample indices of each run, in time order; empty if ``mask`` has no True.
+    """
+    index = np.flatnonzero(mask)
+    if index.size == 0:
+        return []
+    return np.split(index, np.flatnonzero(np.diff(index) != 1) + 1)
+
+
 def _decode_and_score(
     position_info: pd.DataFrame,
     spikes: dict,
