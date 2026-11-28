@@ -1,0 +1,28 @@
+# Datasets for held-out likelihood comparisons (clusterless_high_d.comparison).
+#
+# Each entry names a loader registered in clusterless_high_d/comparison/data.py and that
+# loader's arguments. Paths are on /cumulus (breeze, zephyr). Every result records the
+# SHA-256 of these files and a fingerprint of the loaded arrays.
+
+rs58_ep6:
+  loader: clusterless_cache_npz
+  description: >-
+    RS5820251203 epoch 6 (06_r3), 11 CA1 polymer shanks with 26-32 amplitude features,
+    1,034,677 spikes after the coincident filter, DLC position, W-track graph.
+    Cache built by /cumulus/edeno/lowocc/rs58/rs58_cache.py; geometry in mark-column
+    order; noise measured by rs58_noise_cov.py (clusterless_high_d.comparison.noise).
+  cache: /cumulus/edeno/lowocc/rs58/rs58_ep6.npz
+  geometry: /cumulus/edeno/lowocc/rs58/rs58_geometry.json
+  noise: /cumulus/edeno/lowocc/rs58/noise/rs58_ep6_noise.npz
+  bin_seconds: 0.002
+  place_bin_size: 2.0
+
+j16_02_r1:
+  loader: state_space_playground
+  description: >-
+    j1620210710 epoch 02_r1, tetrodes, linearized track graph. Needs the
+    state_space_playground package (/cumulus/edeno/state-space-playground/.venv).
+  nwb_file_name: j1620210710_.nwb
+  epoch_name: 02_r1
+  bin_seconds: 0.002
+  place_bin_size: 2.0
