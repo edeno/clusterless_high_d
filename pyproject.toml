@@ -25,9 +25,9 @@ dependencies = [
     "pydantic>=2.0.0",
     "scipy>=1.10.0",
     "spyglass-neuro @ git+https://github.com/LorenFrankLab/spyglass.git",
-    "non_local_detector @ git+https://github.com/LorenFrankLab/non_local_detector.git",
+    "non_local_detector @ git+https://github.com/LorenFrankLab/non_local_detector.git@95479de316d1b92c448075cf5ead57f2ded572b2",
     "kachery_cloud",
-    "jax[cuda12]",                                                                      # required for spyglass
+    "jax[cuda12]; sys_platform == 'linux'",                                                                    # required for spyglass
 ]
 
 [project.optional-dependencies]
