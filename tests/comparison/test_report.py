@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 
 from clusterless_high_d.comparison.candidates import parse_candidate
+from clusterless_high_d.comparison.jobs import Job
 from clusterless_high_d.comparison.report import (
     group_results,
     load_results,
@@ -48,7 +49,7 @@ def _record(text, fold, info, build="a" * 64, decomposition=None, refit=None):
                 zip(("identity_per_second", "multiunit_per_second"), decomposition, strict=True)
             )
         },
-        "job": {"matmul_precision": "highest"},
+        "job": Job(dataset="rs58", fold=fold, candidate=text).to_json(),
         "provenance": {
             "dataset": {"name": "rs58"},
             "non_local_detector": {"tree": {"digest": build}},
@@ -88,9 +89,10 @@ def test_markdown_report(tmp_path):
             _record("markglm:32", fold, glm, decomposition=(100.0 + fold, 70.0), refit=glm - 0.2)
         )
         records.append(_record("probe:32:geom:4:none:100@noise_covariances=measured", fold, probe))
-    for i, record in enumerate(records):
-        (tmp_path / str(i)).mkdir()
-        (tmp_path / str(i) / "result.json").write_text(json.dumps(record))
+    for record in records:
+        run_dir = Job(**record["job"]).run_dir(tmp_path)
+        run_dir.mkdir(parents=True)
+        (run_dir / "result.json").write_text(json.dumps(record))
     loaded = load_results(tmp_path)
     assert len(loaded) == 6
     text = markdown_report(loaded, baseline="markglm:32")
@@ -102,3 +104,22 @@ def test_markdown_report(tmp_path):
     assert "frozen vs frozen | 8.1 ± 6.3 | 2/3 | f0: +14.1, f1: +14.7, f2: -4.6" in text
     assert "| rs58 | `markglm:32` | 1 | 200.60 | 200.40 | +0.20 |" in text
     assert "## Identity and multiunit information" in text and "101.0 ± 0.6" in text
+
+
+def test_load_results_rejects_a_mislabeled_result(tmp_path):
+    record = _record("probe:32:geom:4:none:100@noise_covariances=measured", 1, 215.3)
+    job = Job(**record["job"])
+    # a result written under another candidate's directory
+    wrong_dir = Job(dataset="rs58", fold=1, candidate="probe:32:geom:4:none:100").run_dir(tmp_path)
+    wrong_dir.mkdir(parents=True)
+    (wrong_dir / "result.json").write_text(json.dumps(record))
+    with pytest.raises(ValueError, match="not the tag"):
+        load_results(tmp_path)
+    # the right directory, but the record scored a different candidate than its job asked for
+    (wrong_dir / "result.json").unlink()
+    right_dir = job.run_dir(tmp_path)
+    right_dir.mkdir(parents=True)
+    record["candidate"] = parse_candidate("probe:32:geom:4:none:100").to_json()
+    (right_dir / "result.json").write_text(json.dumps(record))
+    with pytest.raises(ValueError, match="scored candidate"):
+        load_results(tmp_path)

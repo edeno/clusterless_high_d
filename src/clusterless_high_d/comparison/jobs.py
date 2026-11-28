@@ -151,17 +151,19 @@ class Job:
             "load_model": self.load_model,
         }
 
+    def tag(self) -> str:
+        """Name of the run directory: readable canonical candidate plus the job digest."""
+        digest = hashlib.sha256(json.dumps(self.identity(), sort_keys=True).encode()).hexdigest()
+        readable = parse_candidate(self.candidate).slug.rsplit("-", 1)[0]
+        return f"{readable}-{digest[:8]}"
+
     def run_dir(self, results_root: str | Path) -> Path:
         """This job's run directory under ``results_root``."""
-        digest = hashlib.sha256(json.dumps(self.identity(), sort_keys=True).encode()).hexdigest()[
-            :8
-        ]
-        readable = parse_candidate(self.candidate).slug.rsplit("-", 1)[0]
         return (
             Path(results_root)
             / self.dataset
             / f"{self.scheme}{self.n_folds}-fold{self.fold}"
-            / f"{readable}-{digest}"
+            / self.tag()
         )
 
     def to_json(self) -> dict[str, Any]:
@@ -217,6 +219,8 @@ def run_job(job: Job, run_dir: Path) -> dict[str, Any]:
         The result record.
     """
     run_dir = Path(run_dir)
+    if run_dir.name != job.tag():
+        raise ValueError(f"run directory {run_dir.name!r} is not this job's tag {job.tag()!r}")
     write_json_atomic(
         run_dir / "claim.json",
         {"host": socket.gethostname(), "pid": os.getpid(), "started": _now(), "job": job.to_json()},
@@ -236,8 +240,25 @@ def run_job(job: Job, run_dir: Path) -> dict[str, Any]:
     finally:
         root.removeHandler(handler)
         handler.close()
+    check_record_matches_tag(record, run_dir)
     write_json_atomic(run_dir / "result.json", record)
     return record
+
+
+def check_record_matches_tag(record: dict[str, Any], run_dir: Path) -> None:
+    """Raise unless a result's run directory, job and scored candidate all agree.
+
+    The directory name must be the recorded job's tag, and the candidate the
+    record was scored with must be the job's candidate (canonically).
+    """
+    job = Job(**record["job"])
+    if Path(run_dir).name != job.tag():
+        raise ValueError(f"{run_dir}: directory is not the tag {job.tag()!r} of its recorded job")
+    requested = parse_candidate(job.candidate).canonical
+    if record["candidate"]["canonical"] != requested:
+        raise ValueError(
+            f"{run_dir}: scored candidate {record['candidate']['canonical']!r} != requested {requested!r}"
+        )
 
 
 def _now() -> str:

@@ -12,6 +12,12 @@ can be written three ways:
   ``@key=value,...`` extras;
 - a mapping, e.g. from YAML: ``{"family": "probe", "n_mark_components": 32, ...}``.
 
+A string is always exactly one candidate: jobs, the command line and grids never
+split a list of candidates out of one string (the November harness split its
+``--cand`` list on commas, which also cut ``@a=1,b=2`` extras into two candidates).
+Extras are separated by ``,`` or by ``+`` (the separator the November harness moved
+to), a separator counting only when a ``key=`` follows it, so ``1e+3`` is one value.
+
 Two parameter values refer to the recording instead of holding data:
 ``contact_positions=geometry`` takes the recording's contact positions and
 ``noise_covariances=measured`` its measured noise covariances.
@@ -209,9 +215,12 @@ def parse_value(text: str) -> Any:
         return text
 
 
+EXTRA_SEPARATOR = re.compile(r"[,+](?=[A-Za-z_]\w*=)|,")
+
+
 def _parse_extras(text: str) -> dict[str, Any]:
     extras: dict[str, Any] = {}
-    for item in filter(None, text.split(",")):
+    for item in filter(None, EXTRA_SEPARATOR.split(text)):
         key, sep, value = item.partition("=")
         if not sep or not key:
             raise ValueError(f"expected key=value, got {item!r}")

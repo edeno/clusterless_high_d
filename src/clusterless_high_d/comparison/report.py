@@ -21,10 +21,17 @@ from clusterless_high_d.comparison.candidates import parse_candidate
 
 
 def load_results(results_root: str | Path) -> list[dict[str, Any]]:
-    """Every ``result.json`` under ``results_root``, each with its ``run_dir``."""
+    """Every ``result.json`` under ``results_root``, each with its ``run_dir``.
+
+    Raises if a result's directory name, recorded job and scored candidate disagree
+    (:func:`~clusterless_high_d.comparison.jobs.check_record_matches_tag`).
+    """
+    from clusterless_high_d.comparison.jobs import check_record_matches_tag
+
     out = []
     for path in sorted(Path(results_root).rglob("result.json")):
         record = json.loads(path.read_text())
+        check_record_matches_tag(record, path.parent)
         record["run_dir"] = str(path.parent)
         out.append(record)
     return out

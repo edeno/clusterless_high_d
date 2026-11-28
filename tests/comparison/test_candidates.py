@@ -71,6 +71,26 @@ class TestPositional:
 
 
 class TestKeyValue:
+    @pytest.mark.parametrize("separator", [",", "+"])
+    def test_multi_extra_spec_is_one_candidate_with_every_extra(self, separator):
+        text = (
+            f"probe:32:geom:4:none:100@neighborhood_radius=130{separator}noise_covariances=measured"
+        )
+        c = parse_candidate(text)
+        assert c.text == text
+        assert c.params["neighborhood_radius"] == 130
+        assert c.params["noise_covariances"] == "measured"
+        again = parse_candidate(c.canonical)
+        assert dict(again.params) == dict(c.params)
+
+    def test_plus_inside_a_value_is_not_a_separator(self):
+        c = parse_candidate("markglm:8@mark_reg_covar=1e+3+log_rate_prior_std=2.5e-1")
+        assert c.params == {
+            "n_mark_components": 8,
+            "mark_reg_covar": 1000.0,
+            "log_rate_prior_std": 0.25,
+        }
+
     def test_value_types(self):
         c = parse_candidate(
             "markglm@n_mark_components=8,log_rate_prior_std=1e-3,mark_tol=None,flag=true,name=x"

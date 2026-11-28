@@ -12,6 +12,7 @@ import pytest
 import yaml
 
 from clusterless_high_d.comparison.__main__ import main
+from clusterless_high_d.comparison.candidates import parse_candidate
 from clusterless_high_d.comparison.jobs import (
     SKIPPED_EXIT_CODE,
     Job,
@@ -70,6 +71,34 @@ class TestJob:
         ]
         assert all(j.matmul_precision == "default" for j in jobs)
         assert jobs[1].diagnostics == ["per_electrode"] and jobs[0].diagnostics == []
+
+    def test_a_multi_extra_grid_entry_is_one_job(self, tmp_path):
+        text = "probe:32:geom:4:none:100@neighborhood_radius=130,noise_covariances=measured"
+        grid = {
+            "name": "g",
+            "results_root": "/r",
+            "dataset": "d",
+            "folds": [1],
+            "candidates": [text],
+        }
+        (job,) = expand_grid(grid)
+        assert job.candidate == text
+        canonical = parse_candidate(job.candidate).canonical
+        assert "neighborhood_radius=130" in canonical and "noise_covariances=measured" in canonical
+        single = Job(
+            dataset="d", fold=1, candidate="probe:32:geom:4:none:100@neighborhood_radius=130"
+        )
+        assert job.tag() != single.tag()  # the digest separates them where the name is truncated
+
+    def test_run_job_refuses_another_jobs_directory(self, tmp_path):
+        from clusterless_high_d.comparison.jobs import run_job
+
+        job = Job(dataset="d", fold=1, candidate="markglm:3")
+        other = Job(dataset="d", fold=1, candidate="markglm:4").run_dir(tmp_path)
+        claim(other)
+        with pytest.raises(ValueError, match="not this job's tag"):
+            run_job(job, other)
+        assert not (other / "claim.json").exists()
 
     def test_claim_is_exclusive(self, tmp_path):
         run_dir = tmp_path / "a" / "b"
@@ -270,6 +299,35 @@ def test_run_end_to_end_writes_a_complete_record(registry, tmp_path):
         record["information_per_second"], abs=1e-9
     )
     assert len(again["provenance"]["loaded_model"]["sha256"]) == 64
+    # a multi-extra candidate is scored as written, under its own tag
+    multi = "markglm:3@mark_random_state=1,log_rate_prior_std=1.0"
+    assert (
+        main(
+            [
+                "run",
+                "--dataset",
+                "sim",
+                "--fold",
+                "2",
+                "--candidate",
+                multi,
+                "--results-root",
+                str(root),
+                "--registry",
+                str(registry),
+            ]
+        )
+        == 0
+    )
+    multi_dir = Job(dataset="sim", fold=2, candidate=multi, registry=str(registry)).run_dir(root)
+    multi_record = json.loads((multi_dir / "result.json").read_text())
+    assert multi_record["candidate"]["text"] == multi and multi_record["job"]["candidate"] == multi
+    assert multi_record["candidate"]["params"] == {
+        "n_mark_components": 3,
+        "mark_random_state": 1,
+        "log_rate_prior_std": 1.0,
+    }
+    assert multi_record["provenance"]["seeds"] == {"mark_random_state": 1}
     wrong = ["run", "--dataset", "sim", "--fold", "1", "--candidate", "kde:24:2.0"]
     wrong += ["--results-root", str(root), "--registry", str(registry)]
     with pytest.raises(ValueError, match="clusterless_mark_glm detector"):
