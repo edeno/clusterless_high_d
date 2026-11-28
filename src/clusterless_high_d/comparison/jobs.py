@@ -60,7 +60,7 @@ RUNNER_SCRIPT = r"""#!/bin/bash
 main() {
   local launch_dir=$1 slot=$2 gpu=$3
   source "$launch_dir/env.sh"
-  local device=(CUDA_VISIBLE_DEVICES="$gpu")
+  local device=(-u JAX_PLATFORMS CUDA_VISIBLE_DEVICES="$gpu")  # the slot, not the caller, picks the device
   if [ "$gpu" = cpu ]; then device=(CUDA_VISIBLE_DEVICES= JAX_PLATFORMS=cpu); fi
   local run_dir job start rc
   while IFS=$'\t' read -r run_dir job; do
