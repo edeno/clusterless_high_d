@@ -15,6 +15,9 @@ Grid rule (from the RS58 harness): bins are centred on
 ``np.arange(position_time[0], position_time[-1], bin_seconds)``; position and
 speed are linearly interpolated to the bin centres; spikes before the first
 centre or at or after the last centre plus half a bin are dropped.
+On a track whose ends join (a virtual-reality loop), tracked position jumps from one
+end to the other and interpolation would invent positions in between: such recordings
+use ``position_interpolation="nearest"``, the nearest tracked sample.
 """
 
 from __future__ import annotations
@@ -30,6 +33,7 @@ import numpy as np
 import yaml
 from numpy.typing import ArrayLike, NDArray
 
+from clusterless_high_d.comparison.noise import nearest_index
 from clusterless_high_d.cv import contiguous_runs, fold_labels
 
 DEFAULT_REGISTRY = Path(__file__).resolve().parents[3] / "configs" / "comparison_datasets.yaml"
@@ -94,6 +98,9 @@ class ClusterlessRecording:
         Input files and their SHA-256, ``{path: sha256}``.
     description : str
         Free text from the registry.
+    feature_split : tuple or None
+        ``(fold, n_folds, scheme)`` whose training spikes the marks were fitted on,
+        for marks such as PCA scores. None for marks with nothing fitted.
     """
 
     name: str
@@ -108,6 +115,7 @@ class ClusterlessRecording:
     noise_covariances: list[NDArray[np.float64]] | None = None
     sources: dict[str, str] = field(default_factory=dict)
     description: str = ""
+    feature_split: tuple[int, int, str] | None = None
 
     @property
     def n_electrodes(self) -> int:
@@ -153,6 +161,16 @@ def _jsonable_environment(environment: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def decode_grid(position_time: ArrayLike, bin_seconds: float) -> NDArray[np.float64]:
+    """Decode-bin centres of a session (see module docstring)."""
+    return np.arange(position_time[0], position_time[-1], bin_seconds)
+
+
+def on_grid(spike_times: NDArray, time: NDArray, bin_seconds: float) -> NDArray[np.bool_]:
+    """Which spikes fall inside the decode grid."""
+    return (spike_times >= time[0]) & (spike_times < time[-1] + bin_seconds / 2)
+
+
 def build_recording(
     *,
     name: str,
@@ -167,6 +185,8 @@ def build_recording(
     noise_covariances: Sequence[ArrayLike] | None = None,
     sources: dict[str, str] | None = None,
     description: str = "",
+    position_interpolation: str = "linear",
+    feature_split: tuple[int, int, str] | None = None,
 ) -> ClusterlessRecording:
     """Put tracked position and spikes on the regular decode grid (see module docstring).
 
@@ -186,6 +206,10 @@ def build_recording(
         Per electrode; checked against the mark dimension.
     sources : dict, optional
     description : str, optional
+    position_interpolation : {"linear", "nearest"}, optional
+        How tracked position and speed are put on the grid.
+    feature_split : tuple, optional
+        See :class:`ClusterlessRecording`.
 
     Returns
     -------
@@ -195,16 +219,23 @@ def build_recording(
     position = np.asarray(position, dtype=np.float64)
     if position.ndim == 1:
         position = position[:, None]
-    time = np.arange(position_time[0], position_time[-1], bin_seconds)
-    grid_position = np.column_stack(
-        [np.interp(time, position_time, position[:, d]) for d in range(position.shape[1])]
-    )
-    grid_speed = np.interp(time, position_time, np.asarray(speed, dtype=np.float64))
+    speed = np.asarray(speed, dtype=np.float64)
+    time = decode_grid(position_time, bin_seconds)
+    if position_interpolation == "linear":
+        grid_position = np.column_stack(
+            [np.interp(time, position_time, position[:, d]) for d in range(position.shape[1])]
+        )
+        grid_speed = np.interp(time, position_time, speed)
+    elif position_interpolation == "nearest":
+        nearest = nearest_index(position_time, time)
+        grid_position, grid_speed = position[nearest], speed[nearest]
+    else:
+        raise ValueError(f"position_interpolation {position_interpolation!r} not linear/nearest")
     kept_times, kept_marks = [], []
     for electrode_times, electrode_marks in zip(spike_times, marks, strict=True):
         electrode_times = np.asarray(electrode_times, dtype=np.float64)
         electrode_marks = np.asarray(electrode_marks, dtype=np.float64)
-        keep = (electrode_times >= time[0]) & (electrode_times < time[-1] + bin_seconds / 2)
+        keep = on_grid(electrode_times, time, bin_seconds)
         kept_times.append(electrode_times[keep])
         kept_marks.append(electrode_marks[keep])
     n_features = [m.shape[1] for m in kept_marks]
@@ -231,6 +262,7 @@ def build_recording(
         noise_covariances=noise_covariances,
         sources=dict(sources or {}),
         description=description,
+        feature_split=feature_split,
     )
 
 
@@ -240,7 +272,9 @@ def read_registry(path: str | Path = DEFAULT_REGISTRY) -> dict[str, dict[str, An
         return yaml.safe_load(handle)
 
 
-def load_recording(name: str, registry: str | Path = DEFAULT_REGISTRY) -> ClusterlessRecording:
+def load_recording(
+    name: str, registry: str | Path = DEFAULT_REGISTRY, **overrides: Any
+) -> ClusterlessRecording:
     """Load a registered dataset by name.
 
     Parameters
@@ -249,6 +283,8 @@ def load_recording(name: str, registry: str | Path = DEFAULT_REGISTRY) -> Cluste
         A key of the registry.
     registry : path, optional
         Registry YAML, by default ``configs/comparison_datasets.yaml``.
+    **overrides
+        Loader arguments that replace or add to the entry's, e.g. ``features``.
 
     Returns
     -------
@@ -257,7 +293,7 @@ def load_recording(name: str, registry: str | Path = DEFAULT_REGISTRY) -> Cluste
     entries = read_registry(registry)
     if name not in entries:
         raise KeyError(f"dataset {name!r} is not in {registry}; known: {sorted(entries)}")
-    entry = dict(entries[name])
+    entry = {**entries[name], **overrides}
     loader = entry.pop("loader")
     if loader not in LOADERS:
         raise KeyError(f"dataset {name!r} names loader {loader!r}; known: {sorted(LOADERS)}")
@@ -288,6 +324,8 @@ def load_clusterless_cache_npz(
     geometry: str | None = None,
     noise: str | None = None,
     description: str = "",
+    position_interpolation: str = "linear",
+    features: str | None = None,
 ) -> ClusterlessRecording:
     """Load a cached clusterless session (the format of ``rs58_cache.py``).
 
@@ -308,11 +346,19 @@ def load_clusterless_cache_npz(
         Environment place-bin size, cm.
     geometry : str, optional
         JSON ``{str(sort_group): {"recording_locations": [[x, y], ...]}}`` with
-        contacts in mark-column order.
+        contacts in mark-column order. Without it, the cache's own
+        ``contact_locations_<i>`` are used when it has them.
     noise : str, optional
         ``.npz`` with ``sort_groups`` and ``noise_cov_<i>`` per electrode, in the
         cache's electrode order (checked).
     description : str, optional
+    position_interpolation : {"linear", "nearest"}, optional
+        See :func:`build_recording`.
+    features : str, optional
+        ``.npz`` of fitted features that replace the marks (written by
+        ``scripts/build_pca_features.py``): ``extra_<i>`` (n_spikes_i, n_features) in
+        the cache's spike order, ``noise_<i>``, ``fold``, ``n_folds`` and ``scheme``.
+        Features have no contact positions, and their noise replaces ``noise``.
     """
     data = np.load(cache)
     sort_groups = [int(s) for s in data["sort_groups"]]
@@ -331,8 +377,21 @@ def load_clusterless_cache_npz(
             layout = json.load(handle)
         contact_positions = [layout[str(sg)]["recording_locations"] for sg in sort_groups]
         sources[str(geometry)] = file_sha256(geometry)
-    noise_covariances = None
-    if noise is not None:
+    elif "contact_locations_0" in data.files:
+        contact_positions = [data[f"contact_locations_{i}"] for i in range(n_electrodes)]
+    marks = [data[f"marks_{i}"] for i in range(n_electrodes)]
+    noise_covariances, feature_split = None, None
+    if features is not None:
+        fitted = np.load(features)
+        marks = [fitted[f"extra_{i}"] for i in range(n_electrodes)]
+        noise_covariances = [fitted[f"noise_{i}"] for i in range(n_electrodes)]
+        feature_split = (int(fitted["fold"]), int(fitted["n_folds"]), str(fitted["scheme"]))
+        contact_positions = None
+        sources[str(features)] = file_sha256(features)
+        for i, rows in enumerate(marks):
+            if len(rows) != len(data[f"times_{i}"]):
+                raise ValueError(f"electrode {i}: {len(rows)} feature rows != spikes in the cache")
+    elif noise is not None:
         measured = np.load(noise)
         if [int(s) for s in measured["sort_groups"]] != sort_groups:
             raise ValueError(
@@ -346,13 +405,15 @@ def load_clusterless_cache_npz(
         position=data["xy"],
         speed=data["speed"],
         spike_times=[data[f"times_{i}"] for i in range(n_electrodes)],
-        marks=[data[f"marks_{i}"] for i in range(n_electrodes)],
+        marks=marks,
         bin_seconds=bin_seconds,
         environment=environment,
         contact_positions=contact_positions,
         noise_covariances=noise_covariances,
         sources=sources,
         description=description,
+        position_interpolation=position_interpolation,
+        feature_split=feature_split,
     )
 
 
@@ -448,6 +509,11 @@ class HeldOutSplit:
         """Hold out fold ``fold`` of ``n_folds`` (interleaved chunks of ``chunk_seconds``)."""
         if not 0 <= fold < n_folds:
             raise ValueError(f"fold {fold} is outside range({n_folds})")
+        if recording.feature_split not in (None, (fold, n_folds, scheme)):
+            raise ValueError(
+                f"the marks were fitted on the training spikes of {recording.feature_split}, "
+                f"which include held-out spikes of {(fold, n_folds, scheme)}"
+            )
         labels = fold_labels(
             recording.time.size,
             n_folds,

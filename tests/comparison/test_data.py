@@ -147,3 +147,57 @@ class TestRegistry:
             load_recording("b", registry)
         with pytest.raises(KeyError, match="loader"):
             load_recording("a", registry)
+
+
+class TestPositionAndFeatures:
+    def test_nearest_interpolation_takes_tracked_samples(self):
+        kwargs = {
+            "name": "x",
+            "position_time": np.array([0.0, 0.02, 0.04, 0.06]),
+            "position": np.array([398.0, 400.0, 0.0, 2.0]),
+            "speed": np.array([1.0, 2.0, 3.0, 4.0]),
+            "spike_times": [np.array([0.01])],
+            "marks": [np.zeros((1, 1))],
+            "bin_seconds": BIN,
+            "environment": {"place_bin_size": 2.0},
+        }
+        linear = build_recording(**kwargs).position[:, 0]
+        nearest = build_recording(**kwargs, position_interpolation="nearest")
+        assert np.any((linear > 50) & (linear < 350))  # places the animal never was
+        assert np.all(np.isin(nearest.position[:, 0], [398.0, 400.0, 0.0, 2.0]))
+        assert np.all(np.isin(nearest.speed, [1.0, 2.0, 3.0, 4.0]))
+        with pytest.raises(ValueError, match="not linear/nearest"):
+            build_recording(**kwargs, position_interpolation="cubic")
+
+    def _registry(self, session, tmp_path, **features):
+        paths = write_cache_npz(session, tmp_path)
+        registry = tmp_path / "datasets.yaml"
+        entry = {"loader": "clusterless_cache_npz", "bin_seconds": BIN, "place_bin_size": 2.0}
+        registry.write_text(yaml.safe_dump({"toy": {**entry, **paths}}))
+        path = tmp_path / "features.npz"
+        arrays = {f"extra_{i}": m[:, :2] for i, m in enumerate(session["marks"])}
+        arrays |= {f"noise_{i}": np.eye(2) for i in range(len(session["marks"]))}
+        np.savez(path, **{**arrays, "fold": 1, "n_folds": 5, "scheme": "blocked", **features})
+        return registry, str(path)
+
+    def test_features_replace_marks_and_noise(self, session, tmp_path):
+        registry, features = self._registry(session, tmp_path)
+        plain = load_recording("toy", registry)
+        fitted = load_recording("toy", registry, features=features)
+        np.testing.assert_allclose(fitted.marks[0], plain.marks[0][:, :2], rtol=1e-6)
+        np.testing.assert_array_equal(fitted.noise_covariances[0], np.eye(2))
+        assert fitted.contact_positions is None
+        assert features in fitted.sources
+
+    def test_features_of_another_fold_are_refused(self, session, tmp_path):
+        registry, features = self._registry(session, tmp_path)
+        fitted = load_recording("toy", registry, features=features)
+        assert HeldOutSplit.from_recording(fitted, 1).fold == 1
+        with pytest.raises(ValueError, match="include held-out spikes"):
+            HeldOutSplit.from_recording(fitted, 2)
+
+    def test_misaligned_features_are_refused(self, session, tmp_path):
+        short = session["marks"][0][:-1, :2]
+        registry, features = self._registry(session, tmp_path, extra_0=short)
+        with pytest.raises(ValueError, match="feature rows"):
+            load_recording("toy", registry, features=features)
