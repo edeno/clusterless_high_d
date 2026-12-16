@@ -26,3 +26,15 @@ j16_02_r1:
   epoch_name: 02_r1
   bin_seconds: 0.002
   place_bin_size: 2.0
+
+npI3_20190421_vr:
+  loader: clusterless_cache_npz
+  description: >-
+    DANDI 000053 sub-npI3 ses-20190421, mouse medial entorhinal cortex, one Neuropixels
+    shank as ten blocks of about 32 contacts, spikes below -60 uV, virtual 400 cm loop.
+    The position jumps from the end of the loop to its start, hence nearest samples.
+  cache: /cumulus/edeno/lowocc/benchmark/public/data/gio053_npI3_20190421_vr/cache_thr60.npz
+  noise: /cumulus/edeno/lowocc/benchmark/public/data/gio053_npI3_20190421_vr/noise/noise60.npz
+  bin_seconds: 0.002
+  place_bin_size: 3.0
+  position_interpolation: nearest
