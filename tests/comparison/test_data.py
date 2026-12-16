@@ -222,3 +222,91 @@ class TestPositionAndFeatures:
         registry, features = self._registry(session, tmp_path, extra_0=short)
         with pytest.raises(ValueError, match="feature rows"):
             load_recording("toy", registry, features=features)
+
+    def test_features_with_one_file_per_fold(self, session, tmp_path):
+        registry, path = self._registry(session, tmp_path)
+        arrays = {k: v for k, v in np.load(path).items() if k.startswith(("extra", "noise"))}
+        np.savez(tmp_path / "pca_f3.npz", **arrays)  # does not record its fold
+        template = str(tmp_path / "pca_f{fold}.npz")
+        kwargs = {"features": template, "n_features": 1, "feature_folds": [5, "blocked"]}
+        recording = load_recording("toy", registry, fold=3, **kwargs)
+        assert recording.marks[0].shape[1] == 1
+        assert recording.noise_covariances[0].shape == (1, 1)
+        assert recording.feature_split == (3, 5, "blocked")
+        with pytest.raises(ValueError, match="which fold"):
+            load_recording("toy", registry, **kwargs)
+        with pytest.raises(ValueError, match="which training spikes"):
+            load_recording("toy", registry, fold=3, features=template)
+
+    def test_sort_groups_keeps_the_named_electrodes(self, session, tmp_path):
+        registry, features = self._registry(session, tmp_path)
+        everything = load_recording("toy", registry)
+        for kwargs in ({}, {"features": features}):
+            kept = load_recording("toy", registry, sort_groups=[2], **kwargs)
+            assert kept.electrode_ids == [2]
+            np.testing.assert_array_equal(kept.spike_times[0], everything.spike_times[1])
+            assert len(kept.marks[0]) == len(everything.marks[1])
+        with pytest.raises(ValueError, match="no sort groups"):
+            load_recording("toy", registry, sort_groups=[7])
+
+
+class TestGaps:
+    GAPS = [(30.0, 31.0), (55.001, 55.002), (100.0, 110.0)]
+
+    def _recording(self, session, **kwargs):
+        return build_recording(
+            name="x",
+            position_time=session["time"],
+            position=session["x"],
+            speed=session["speed"],
+            spike_times=session["spike_times"],
+            marks=session["marks"],
+            bin_seconds=BIN,
+            environment={"place_bin_size": 2.0},
+            **kwargs,
+        )
+
+    def test_gap_bins_neither_train_nor_are_held_out(self, session):
+        recording = self._recording(session, gaps=self.GAPS)
+        unobserved = ~recording.is_observed
+        assert unobserved.sum() * BIN == pytest.approx(11.0, abs=0.02)
+        assert recording.fingerprint() != self._recording(session).fingerprint()
+        split = HeldOutSplit.from_recording(recording, 1)  # 24 to 48 s
+        assert not (split.is_held & split.is_training).any()
+        np.testing.assert_array_equal(split.is_held | split.is_training, recording.is_observed)
+        assert len(split.runs) == 2
+        assert split.held_seconds == pytest.approx(23.0, abs=0.02)
+        for times, trains in zip(
+            recording.spike_times, split.training_spikes(recording), strict=True
+        ):
+            assert not np.any((times[trains] > 100.01) & (times[trains] < 109.99))
+            assert np.any(trains)
+        for run in split.runs:
+            for times in split.run_spikes(recording, run)[0]:
+                assert not np.any((times > 30.0) & (times < 31.0))
+
+    def test_lost_tracking_is_a_gap_only_when_asked(self, session):
+        kept = (session["time"] < 30) | (session["time"] > 32)
+        lost = {**session, **{k: session[k][kept] for k in ("time", "x", "speed")}}
+        assert self._recording(lost).is_observed is None
+        recording = self._recording(lost, max_tracking_gap=0.25)
+        assert (~recording.is_observed).sum() * BIN == pytest.approx(2.0, abs=0.02)
+
+    def test_cache_gaps_and_artifacts_are_read(self, session, tmp_path):
+        paths = write_cache_npz(session, tmp_path)
+        cache = dict(np.load(paths["cache"]))
+        np.savez(paths["cache"], **cache, recording_gaps=np.array([[30.0, 31.0]]))
+        artifacts = tmp_path / "artifacts.npz"
+        np.savez(artifacts, artifact_intervals_all=np.array([[30.5, 32.0]]))
+        entry = {"loader": "clusterless_cache_npz", "bin_seconds": BIN, "place_bin_size": 2.0}
+        registry = tmp_path / "datasets.yaml"
+        registry.write_text(yaml.safe_dump({"toy": {**entry, **paths}}))
+        gaps_only = load_recording("toy", registry)
+        both = load_recording("toy", registry, artifacts=str(artifacts))
+        assert (~gaps_only.is_observed).sum() * BIN == pytest.approx(1.0, abs=0.01)
+        assert (~both.is_observed).sum() * BIN == pytest.approx(2.0, abs=0.01)
+
+    def test_a_fold_that_is_all_gap_is_refused(self, session):
+        recording = self._recording(session, gaps=[(23.0, 49.0)])
+        with pytest.raises(ValueError, match="no observed time"):
+            HeldOutSplit.from_recording(recording, 1)

@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import dataclasses
+
 import numpy as np
 import pytest
 
 from clusterless_high_d.comparison.candidates import parse_candidate
-from clusterless_high_d.comparison.data import HeldOutSplit, build_recording
+from clusterless_high_d.comparison.data import HeldOutSplit, build_recording, overlaps_interval
 from clusterless_high_d.comparison.scoring import (
     ReferenceCache,
     _trajectory_design,
@@ -17,6 +19,7 @@ from clusterless_high_d.comparison.scoring import (
     refit_reference_key,
     score_fold,
 )
+from comparison.conftest import recording_from_session
 
 
 @pytest.fixture(scope="module")
@@ -148,6 +151,30 @@ def test_held_out_spikes_do_not_change_the_fit(recording, split, mark_glm):
         strict=True,
     ):
         np.testing.assert_allclose(a.means, b.means, rtol=1e-6)
+
+
+def test_a_declared_gap_does_not_look_like_silence(session, recording, mark_glm):
+    """Without spikes in 60-84 s, the rates stay right only when the gap is declared."""
+    gap = (60.0, 84.0)
+    silent = [(s >= gap[0]) & (s < gap[1]) for s in session["spike_times"]]
+    cut = {
+        **session,
+        "spike_times": [s[~g] for s, g in zip(session["spike_times"], silent, strict=True)],
+        "marks": [m[~g] for m, g in zip(session["marks"], silent, strict=True)],
+    }
+    undeclared = recording_from_session(cut)
+    observed = ~overlaps_interval(undeclared.time, undeclared.bin_seconds, [gap])
+    declared = dataclasses.replace(undeclared, is_observed=observed)
+
+    def mean_rate(rec):
+        detector, _ = fit_detector(
+            parse_candidate("markglm:3"), rec, HeldOutSplit.from_recording(rec, fold=1)
+        )
+        return np.mean(encoding_model(detector)["summed_ground_process_intensity"])
+
+    expected = np.mean(encoding_model(mark_glm)["summed_ground_process_intensity"])
+    assert mean_rate(declared) == pytest.approx(expected, rel=0.05)
+    assert mean_rate(undeclared) == pytest.approx(0.75 * expected, rel=0.05)
 
 
 def test_frozen_flat_is_flat_everywhere_for_the_eigenmode_basis(session):

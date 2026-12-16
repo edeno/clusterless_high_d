@@ -95,7 +95,7 @@ def fit_position_classifier(
         recording.position,
         recording.spike_times,
         recording.marks,
-        is_training=~split.is_held & (recording.speed > run_speed),
+        is_training=split.is_training & (recording.speed > run_speed),
     )
     return classifier
 

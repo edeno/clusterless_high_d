@@ -104,6 +104,9 @@ class ClusterlessRecording:
     electrode_ids : list of int or None
         Identity of every electrode (the sort group), which matches electrodes between
         recordings of one session made at different thresholds.
+    is_observed : NDArray[np.bool_] or None, shape (n_time,)
+        False in bins that overlap a gap (no recording, removed artifacts, or lost
+        tracking). Such bins neither train nor are held out. None when there are none.
     """
 
     name: str
@@ -120,6 +123,7 @@ class ClusterlessRecording:
     description: str = ""
     feature_split: tuple[int, int, str] | None = None
     electrode_ids: list[int] | None = None
+    is_observed: NDArray[np.bool_] | None = None
 
     @property
     def n_electrodes(self) -> int:
@@ -144,7 +148,9 @@ class ClusterlessRecording:
         loaders produced it.
         """
         digest = hashlib.sha256()
-        for array in (self.time, self.position, self.speed, *self.spike_times, *self.marks):
+        observed = [] if self.is_observed is None else [self.is_observed]
+        arrays = (self.time, self.position, self.speed, *self.spike_times, *self.marks, *observed)
+        for array in arrays:
             array = np.ascontiguousarray(array)
             digest.update(str((array.shape, array.dtype.str)).encode())
             digest.update(array.tobytes())
@@ -175,6 +181,16 @@ def on_grid(spike_times: NDArray, time: NDArray, bin_seconds: float) -> NDArray[
     return (spike_times >= time[0]) & (spike_times < time[-1] + bin_seconds / 2)
 
 
+def overlaps_interval(time: NDArray, bin_seconds: float, intervals: ArrayLike) -> NDArray[np.bool_]:
+    """Whether each bin centred at ``time`` overlaps any ``(start, stop)`` interval."""
+    half = bin_seconds / 2
+    out = np.zeros(time.size, bool)
+    for start, stop in np.reshape(np.asarray(intervals, np.float64), (-1, 2)):
+        first = np.searchsorted(time, start - half, side="right")
+        out[first : np.searchsorted(time, stop + half, side="left")] = True
+    return out
+
+
 def build_recording(
     *,
     name: str,
@@ -192,6 +208,8 @@ def build_recording(
     position_interpolation: str = "linear",
     feature_split: tuple[int, int, str] | None = None,
     electrode_ids: Sequence[int] | None = None,
+    gaps: ArrayLike | None = None,
+    max_tracking_gap: float | None = None,
 ) -> ClusterlessRecording:
     """Put tracked position and spikes on the regular decode grid (see module docstring).
 
@@ -215,6 +233,11 @@ def build_recording(
         How tracked position and speed are put on the grid.
     feature_split, electrode_ids : optional
         See :class:`ClusterlessRecording`.
+    gaps : array_like, shape (n_gaps, 2), optional
+        Start and stop, in seconds, of time when spikes could not be recorded.
+    max_tracking_gap : float, optional
+        Tracking samples further apart than this, in seconds, are a gap too. By default
+        position is interpolated however long tracking was lost.
 
     Returns
     -------
@@ -243,6 +266,12 @@ def build_recording(
         keep = on_grid(electrode_times, time, bin_seconds)
         kept_times.append(electrode_times[keep])
         kept_marks.append(electrode_marks[keep])
+    unobserved = np.reshape(np.asarray([] if gaps is None else gaps, np.float64), (-1, 2))
+    if max_tracking_gap is not None:
+        lost = np.flatnonzero(np.diff(position_time) > max_tracking_gap)
+        tracking = np.column_stack([position_time[lost], position_time[lost + 1]])
+        unobserved = np.concatenate([unobserved, tracking])
+    is_observed = ~overlaps_interval(time, bin_seconds, unobserved)
     n_features = [m.shape[1] for m in kept_marks]
     if contact_positions is not None:
         contact_positions = [np.asarray(c, dtype=np.float64) for c in contact_positions]
@@ -269,6 +298,7 @@ def build_recording(
         description=description,
         feature_split=feature_split,
         electrode_ids=None if electrode_ids is None else [int(e) for e in electrode_ids],
+        is_observed=None if is_observed.all() else is_observed,
     )
 
 
@@ -279,7 +309,7 @@ def read_registry(path: str | Path = DEFAULT_REGISTRY) -> dict[str, dict[str, An
 
 
 def load_recording(
-    name: str, registry: str | Path = DEFAULT_REGISTRY, **overrides: Any
+    name: str, registry: str | Path = DEFAULT_REGISTRY, fold: int | None = None, **overrides: Any
 ) -> ClusterlessRecording:
     """Load a registered dataset by name.
 
@@ -289,6 +319,8 @@ def load_recording(
         A key of the registry.
     registry : path, optional
         Registry YAML, by default ``configs/comparison_datasets.yaml``.
+    fold : int, optional
+        Fold to load, for datasets whose features have one file per fold.
     **overrides
         Loader arguments that replace or add to the entry's, e.g. ``features``.
 
@@ -303,6 +335,8 @@ def load_recording(
     loader = entry.pop("loader")
     if loader not in LOADERS:
         raise KeyError(f"dataset {name!r} names loader {loader!r}; known: {sorted(LOADERS)}")
+    if "{fold}" in entry.get("features", ""):
+        entry["fold"] = fold
     return LOADERS[loader](name=name, **entry)
 
 
@@ -332,6 +366,13 @@ def load_clusterless_cache_npz(
     description: str = "",
     position_interpolation: str = "linear",
     features: str | None = None,
+    n_features: int | None = None,
+    feature_folds: tuple[int, str] | None = None,
+    fold: int | None = None,
+    sort_groups: Sequence[int] | None = None,
+    linearize: bool = True,
+    artifacts: str | None = None,
+    max_tracking_gap: float | None = None,
 ) -> ClusterlessRecording:
     """Load a cached clusterless session (the format of ``rs58_cache.py``).
 
@@ -339,7 +380,8 @@ def load_clusterless_cache_npz(
     (n_position, 2), ``speed`` (n_position,), ``sort_groups`` (n_electrodes,),
     ``times_<i>`` and ``marks_<i>`` per electrode ``i``, and, for a linearized
     track, ``node_positions``, ``edges``, ``linear_edge_order`` and
-    ``linear_edge_spacing``.
+    ``linear_edge_spacing``. Time in ``recording_gaps`` (n_gaps, 2), when the cache
+    has it, is left out of training and scoring.
 
     Parameters
     ----------
@@ -361,17 +403,36 @@ def load_clusterless_cache_npz(
     position_interpolation : {"linear", "nearest"}, optional
         See :func:`build_recording`.
     features : str, optional
-        ``.npz`` of fitted features that replace the marks (written by
+        ``.npz`` of fitted features that replace the marks, one file per fold when the
+        path holds ``{fold}`` (written by
         ``scripts/build_pca_features.py``): ``extra_<i>`` (n_spikes_i, n_features) in
         the cache's spike order, ``noise_<i>``, ``fold``, ``n_folds`` and ``scheme``.
         Features have no contact positions, and their noise replaces ``noise``.
+    n_features : int, optional
+        Keep only the first columns of ``features``.
+    feature_folds : (n_folds, scheme), optional
+        The folds of one-file-per-fold ``features`` that do not record them.
+    fold : int, optional
+        Fold whose ``features`` file to load.
+    sort_groups : sequence of int, optional
+        Electrodes to keep, by default all.
+    linearize : bool, optional
+        Use the cache's track graph; False decodes position in two dimensions.
+    artifacts : str, optional
+        ``.npz`` whose ``artifact_intervals_all`` (n, 2) is time when some electrode's
+        signal was removed as artifact. It is left out for every electrode.
+    max_tracking_gap : float, optional
+        See :func:`build_recording`.
     """
     data = np.load(cache)
-    sort_groups = [int(s) for s in data["sort_groups"]]
-    n_electrodes = len(sort_groups)
+    stored_groups = [int(s) for s in data["sort_groups"]]
+    sort_groups = stored_groups if sort_groups is None else [int(s) for s in sort_groups]
+    if missing := sorted(set(sort_groups) - set(stored_groups)):
+        raise ValueError(f"{cache} has no sort groups {missing}")
+    streams = [stored_groups.index(s) for s in sort_groups]
     sources = {str(cache): file_sha256(cache)}
     environment: dict[str, Any] = {"place_bin_size": float(place_bin_size)}
-    if "node_positions" in data.files:
+    if linearize and "node_positions" in data.files:
         environment.update(
             track_graph=track_graph_from_arrays(data["node_positions"], data["edges"]),
             edge_order=[tuple(int(x) for x in e) for e in data["linear_edge_order"]],
@@ -384,33 +445,46 @@ def load_clusterless_cache_npz(
         contact_positions = [layout[str(sg)]["recording_locations"] for sg in sort_groups]
         sources[str(geometry)] = file_sha256(geometry)
     elif "contact_locations_0" in data.files:
-        contact_positions = [data[f"contact_locations_{i}"] for i in range(n_electrodes)]
-    marks = [data[f"marks_{i}"] for i in range(n_electrodes)]
+        contact_positions = [data[f"contact_locations_{i}"] for i in streams]
+    gaps = [np.reshape(data["recording_gaps"], (-1, 2))] if "recording_gaps" in data.files else []
+    if artifacts is not None:
+        gaps.append(np.reshape(np.load(artifacts)["artifact_intervals_all"], (-1, 2)))
+        sources[str(artifacts)] = file_sha256(artifacts)
+    marks = [data[f"marks_{i}"] for i in streams]
     noise_covariances, feature_split = None, None
     if features is not None:
+        per_fold = "{fold}" in features
+        if per_fold and fold is None:
+            raise ValueError(f"{name}: say which fold's features to load")
+        features = features.format(fold=fold)
         fitted = np.load(features)
-        marks = [fitted[f"extra_{i}"] for i in range(n_electrodes)]
-        noise_covariances = [fitted[f"noise_{i}"] for i in range(n_electrodes)]
-        feature_split = (int(fitted["fold"]), int(fitted["n_folds"]), str(fitted["scheme"]))
+        marks = [fitted[f"extra_{i}"][:, :n_features] for i in streams]
+        noise_covariances = [fitted[f"noise_{i}"][:n_features, :n_features] for i in streams]
+        if "fold" in fitted.files:
+            feature_split = (int(fitted["fold"]), int(fitted["n_folds"]), str(fitted["scheme"]))
+        elif per_fold and feature_folds is not None:
+            feature_split = (fold, int(feature_folds[0]), str(feature_folds[1]))
+        else:
+            raise ValueError(f"{features} does not say which training spikes it was fitted on")
         contact_positions = None
         sources[str(features)] = file_sha256(features)
-        for i, rows in enumerate(marks):
+        for i, rows in zip(streams, marks, strict=True):
             if len(rows) != len(data[f"times_{i}"]):
                 raise ValueError(f"electrode {i}: {len(rows)} feature rows != spikes in the cache")
     elif noise is not None:
         measured = np.load(noise)
-        if [int(s) for s in measured["sort_groups"]] != sort_groups:
+        if [int(s) for s in measured["sort_groups"]] != stored_groups:
             raise ValueError(
-                f"noise file sort groups {measured['sort_groups'].tolist()} != cache {sort_groups}"
+                f"noise file sort groups {measured['sort_groups'].tolist()} != cache {stored_groups}"
             )
-        noise_covariances = [measured[f"noise_cov_{i}"] for i in range(n_electrodes)]
+        noise_covariances = [measured[f"noise_cov_{i}"] for i in streams]
         sources[str(noise)] = file_sha256(noise)
     return build_recording(
         name=name,
         position_time=data["time"],
         position=data["xy"],
         speed=data["speed"],
-        spike_times=[data[f"times_{i}"] for i in range(n_electrodes)],
+        spike_times=[data[f"times_{i}"] for i in streams],
         marks=marks,
         bin_seconds=bin_seconds,
         environment=environment,
@@ -421,6 +495,8 @@ def load_clusterless_cache_npz(
         position_interpolation=position_interpolation,
         feature_split=feature_split,
         electrode_ids=sort_groups,
+        gaps=np.concatenate(gaps) if gaps else None,
+        max_tracking_gap=max_tracking_gap,
     )
 
 
@@ -490,8 +566,8 @@ class HeldOutSplit:
     fold, n_folds : int
     scheme : str
         ``"blocked"`` or ``"interleaved"`` (see :func:`clusterless_high_d.cv.fold_labels`).
-    is_held : NDArray[np.bool_], shape (n_time,)
-        Held-out decode bins.
+    is_held, is_training : NDArray[np.bool_], shape (n_time,)
+        Held-out and training decode bins. Unobserved bins are neither.
     runs : list of NDArray[np.intp]
         Contiguous runs of held-out bins; each is predicted with its own call.
     bin_seconds : float
@@ -501,6 +577,7 @@ class HeldOutSplit:
     n_folds: int
     scheme: str
     is_held: NDArray[np.bool_]
+    is_training: NDArray[np.bool_]
     runs: list[NDArray[np.intp]]
     bin_seconds: float
 
@@ -527,8 +604,17 @@ class HeldOutSplit:
             scheme,
             chunk_samples=int(chunk_seconds / recording.bin_seconds),
         )
-        is_held = labels == fold
-        return cls(fold, n_folds, scheme, is_held, contiguous_runs(is_held), recording.bin_seconds)
+        observed = recording.is_observed
+        if observed is None:
+            observed = np.ones(recording.time.size, bool)
+        # a lone bin between two gaps has no neighbour to decode with
+        runs = [r for r in contiguous_runs((labels == fold) & observed) if len(r) > 1]
+        if not runs:
+            raise ValueError(f"fold {fold} of {recording.name!r} has no observed time")
+        is_held = np.zeros(recording.time.size, bool)
+        is_held[np.concatenate(runs)] = True
+        is_training = (labels != fold) & observed
+        return cls(fold, n_folds, scheme, is_held, is_training, runs, recording.bin_seconds)
 
     @property
     def held_seconds(self) -> float:
@@ -538,7 +624,7 @@ class HeldOutSplit:
     @property
     def training_seconds(self) -> float:
         """Training time, seconds."""
-        return float((~self.is_held).sum() * self.bin_seconds)
+        return float(self.is_training.sum() * self.bin_seconds)
 
     def spike_bins(self, recording: ClusterlessRecording) -> list[NDArray[np.intp]]:
         """Nearest decode bin of every spike, per electrode.
@@ -552,7 +638,7 @@ class HeldOutSplit:
 
     def training_spikes(self, recording: ClusterlessRecording) -> list[NDArray[np.bool_]]:
         """Per electrode, whether each spike falls in a training bin."""
-        return [~self.is_held[b] for b in self.spike_bins(recording)]
+        return [self.is_training[b] for b in self.spike_bins(recording)]
 
     def run_bounds(
         self, recording: ClusterlessRecording, run: NDArray[np.intp]

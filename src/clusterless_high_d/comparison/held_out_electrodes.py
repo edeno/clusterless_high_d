@@ -342,7 +342,7 @@ def build_target(
         spike_counts(rate_recording, split, _indices(rate_recording, decoder_electrodes)),
         n_spikes,
         at_animal,
-        ~split.is_held,
+        split.is_training,
     )
     return Target(
         fold=_fold(split),
@@ -446,7 +446,9 @@ def load_run(run_dir: str | Path) -> tuple[Any, ClusterlessRecording, HeldOutSpl
     run_dir = Path(run_dir)
     record = json.loads((run_dir / "result.json").read_text())
     job = record["job"]
-    recording = load_recording(job["dataset"], job["registry"] or DEFAULT_REGISTRY)
+    recording = load_recording(
+        job["dataset"], job["registry"] or DEFAULT_REGISTRY, fold=job["fold"]
+    )
     recorded = record["provenance"]["dataset"]["fingerprint"]
     if recording.fingerprint() != recorded:
         raise ValueError(f"{run_dir}: the data changed since this model was fitted")
@@ -481,7 +483,9 @@ def score_runs(
     judge, recording, split = load_run(judge_dir)
     job = json.loads((Path(judge_dir) / "result.json").read_text())["job"]
     registry = job["registry"] or DEFAULT_REGISTRY
-    rate_recording = load_recording(rate_dataset, registry) if rate_dataset else recording
+    rate_recording = recording
+    if rate_dataset:
+        rate_recording = load_recording(rate_dataset, registry, fold=job["fold"])
     groups = alternate_electrodes(recording.electrode_ids or [], exclude)
     flat = frozen_flat(judge, recording, split)
     targets = [

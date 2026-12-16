@@ -35,8 +35,10 @@ cache = np.load(read_registry(args.registry)[args.dataset]["cache"])
 noise = np.load(args.clip_noise)
 out = {"fold": split.fold, "n_folds": split.n_folds, "scheme": split.scheme}
 start, stop = args.samples
+if recording.electrode_ids != cache["sort_groups"].tolist():
+    raise ValueError("fit features on a dataset that keeps every sort group of its cache")
 for i, training in enumerate(split.training_spikes(recording)):
-    path = args.clips.format(i=i, sort_group=int(cache["sort_groups"][i]))
+    path = args.clips.format(i=i, sort_group=recording.electrode_ids[i])
     clips = np.load(path, mmap_mode="r")
     inside = np.flatnonzero(on_grid(cache[f"times_{i}"], recording.time, recording.bin_seconds))
     if len(clips) != len(cache[f"times_{i}"]):

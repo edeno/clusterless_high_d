@@ -281,7 +281,7 @@ def _score_job(job: Job, run_dir: Path) -> dict[str, Any]:
     if job.matmul_precision != "default":
         jax.config.update("jax_default_matmul_precision", job.matmul_precision)
     candidate = parse_candidate(job.candidate)
-    recording = load_recording(job.dataset, job.registry or DEFAULT_REGISTRY)
+    recording = load_recording(job.dataset, job.registry or DEFAULT_REGISTRY, fold=job.fold)
     fingerprint = recording.fingerprint()
     split = HeldOutSplit.from_recording(recording, job.fold, job.n_folds, job.scheme)
     logger.info(

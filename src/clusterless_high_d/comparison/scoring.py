@@ -184,7 +184,7 @@ def training_trajectory_times(
     recording: ClusterlessRecording, split: HeldOutSplit, stride: int = TRAJECTORY_STRIDE
 ) -> NDArray[np.float64]:
     """Bin centres of every ``stride``-th training bin, for trajectory means."""
-    return recording.time[np.flatnonzero(~split.is_held)[::stride]]
+    return recording.time[np.flatnonzero(split.is_training)[::stride]]
 
 
 def component_trajectory_rates(
@@ -338,7 +338,7 @@ def fit_detector(
         recording.position,
         recording.spike_times,
         recording.marks,
-        is_training=~split.is_held,
+        is_training=split.is_training,
     )
     return detector, time.perf_counter() - start
 

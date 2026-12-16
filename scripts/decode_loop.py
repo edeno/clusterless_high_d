@@ -25,7 +25,7 @@ parser.add_argument("--registry", default="configs/comparison_datasets.yaml")
 args = parser.parse_args()
 
 overrides = {"features": args.features} if args.features else {}
-recording = load_recording(args.dataset, args.registry, **overrides)
+recording = load_recording(args.dataset, args.registry, fold=args.fold, **overrides)
 candidate = parse_candidate(args.candidate)
 split = HeldOutSplit.from_recording(recording, args.fold)
 result = {

@@ -5,7 +5,7 @@ Start with `README.md`: what each part does, how to install, and the scoring rul
 ## Layout
 
 ```
-configs/comparison_datasets.yaml   recordings the comparison can load
+configs/comparison_datasets.yaml   recordings the comparison can load (lab ones: see README)
 configs/datasets.yaml              Spyglass sessions, for data_loaders
 configs/grids/                     job grids for `python -m clusterless_high_d.comparison launch`
 src/clusterless_high_d/
@@ -31,6 +31,7 @@ results/                           gitignored outputs
   scales by the spikes' own spread and is kept for the KDE decodes.
 - Changing the `non_local_detector` pin can change results. Run all tests, and say so in
   the commit.
+- Register unpublished recordings in the lab registry named in the README, never here.
 - This repository's GitHub remote is public. Do not push unpublished recording details,
   credentials or results.
 

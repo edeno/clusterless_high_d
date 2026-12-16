@@ -38,3 +38,68 @@ npI3_20190421_vr:
   bin_seconds: 0.002
   place_bin_size: 3.0
   position_interpolation: nearest
+
+npI3_20190421_vr_pca16:
+  loader: clusterless_cache_npz
+  description: >-
+    npI3_20190421_vr with 16 whitened principal components per block, fitted on each
+    blocked fold's training spikes.
+  cache: /cumulus/edeno/lowocc/benchmark/public/data/gio053_npI3_20190421_vr/cache_thr60.npz
+  features: /cumulus/edeno/lowocc/benchmark/public/data/gio053_npI3_20190421_vr/features/thr60_pca_f{fold}.npz
+  n_features: 16
+  feature_folds: [5, blocked]
+  bin_seconds: 0.002
+  place_bin_size: 3.0
+  position_interpolation: nearest
+
+npI3_20190421_vr_whole_shank:
+  loader: clusterless_cache_npz
+  description: >-
+    npI3_20190421_vr with the whole shank (319 contacts) as one electrode. Amplitudes
+    far from a spike's largest contact are zero, because another spike is usually
+    under way there.
+  cache: /cumulus/edeno/lowocc/benchmark/public/shank/session_r260/cache_thr60.npz
+  noise: /cumulus/edeno/lowocc/benchmark/public/shank/session_r260/noise/noise60.npz
+  bin_seconds: 0.002
+  place_bin_size: 3.0
+  position_interpolation: nearest
+
+buz552_e16_3m1_210201:
+  loader: clusterless_cache_npz
+  description: >-
+    DANDI 000552 sub-e16-3m1 ses-210201, mouse, figure-eight maze in two dimensions,
+    two silicon-probe shanks of 32 contacts, spikes below -60 uV.
+  cache: /cumulus/edeno/lowocc/benchmark/public/data/buz552_e16_3m1_210201_fig8_byshank/cache_thr60.npz
+  noise: /cumulus/edeno/lowocc/benchmark/public/data/buz552_e16_3m1_210201_fig8_byshank/noise/noise60.npz
+  bin_seconds: 0.002
+  place_bin_size: 3.0
+
+buz552_e16_3m1_210201_pca16:
+  loader: clusterless_cache_npz
+  description: buz552_e16_3m1_210201 with 16 whitened principal components per shank.
+  cache: /cumulus/edeno/lowocc/benchmark/public/data/buz552_e16_3m1_210201_fig8_byshank/cache_thr60.npz
+  features: /cumulus/edeno/lowocc/benchmark/public/data/buz552_e16_3m1_210201_fig8_byshank/features/thr60_pca_f{fold}.npz
+  n_features: 16
+  feature_folds: [5, blocked]
+  bin_seconds: 0.002
+  place_bin_size: 3.0
+
+hc3_ec016_269:
+  loader: clusterless_cache_npz
+  description: >-
+    CRCNS hc-3 ec016.269, rat, linear track, 12 shanks of 4-8 contacts. No measured
+    noise, so leave out noise_covariances=measured. Time with lost tracking is a gap.
+  cache: /cumulus/edeno/lowocc/benchmark/public/data/hc3_ec016_269/cache_thr60.npz
+  bin_seconds: 0.002
+  place_bin_size: 3.0
+  max_tracking_gap: 0.25
+
+hc3_ec014_468:
+  loader: clusterless_cache_npz
+  description: >-
+    CRCNS hc-3 ec014.468, rat, linear track, 12 shanks of 8 contacts. No measured
+    noise, so leave out noise_covariances=measured. Time with lost tracking is a gap.
+  cache: /cumulus/edeno/lowocc/benchmark/public/data/hc3_ec014_468/cache_thr60.npz
+  bin_seconds: 0.002
+  place_bin_size: 3.0
+  max_tracking_gap: 0.25

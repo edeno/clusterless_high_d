@@ -256,7 +256,10 @@ def mixture_log_density(mixture: Any, marks: NDArray) -> NDArray[np.float64]:
 
 def held_out_marks(recording: ClusterlessRecording, split: HeldOutSplit) -> list[NDArray]:
     """Marks of every electrode's held-out spikes (nearest-bin rule)."""
-    return [m[~t] for m, t in zip(recording.marks, split.training_spikes(recording), strict=True)]
+    return [
+        m[split.is_held[b]]
+        for m, b in zip(recording.marks, split.spike_bins(recording), strict=True)
+    ]
 
 
 def training_marks(recording: ClusterlessRecording, split: HeldOutSplit) -> list[NDArray]:

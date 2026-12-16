@@ -193,6 +193,19 @@ the decode grid (bins at `arange(t0, t_end, bin_seconds)`, position interpolated
 contact and noise shapes against the marks. Results record each input file's SHA-256 and a
 fingerprint of the loaded arrays.
 
+**Gaps.** Time when spikes could not be recorded must not count as silence. The cache's
+`recording_gaps`, an entry's `artifacts` file and, with `max_tracking_gap`, long stretches of
+lost tracking are left out of both training and scoring. A held-out stretch with a gap in it
+is decoded as separate runs.
+
+**Features per fold.** PCA features are fitted on training spikes, so each fold has its own
+file. Put `{fold}` in `features` and the harness loads the right one; loading a file for
+another fold is refused.
+
+**Lab recordings.** This repository is public, so unpublished recordings are registered in
+`/cumulus/edeno/lowocc/benchmark/comparison_datasets_lab.yaml` instead. Pass it with
+`--registry` (or `registry:` in a grid). It leaves out the sessions reserved for final checks.
+
 Noise covariances are measured with `comparison.noise.spyglass_sort_group_noise` (read-only;
 it checks the traces reproduce the stored marks at the spike sample before sampling noise
 away from spikes).
