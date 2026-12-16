@@ -101,6 +101,9 @@ class ClusterlessRecording:
     feature_split : tuple or None
         ``(fold, n_folds, scheme)`` whose training spikes the marks were fitted on,
         for marks such as PCA scores. None for marks with nothing fitted.
+    electrode_ids : list of int or None
+        Identity of every electrode (the sort group), which matches electrodes between
+        recordings of one session made at different thresholds.
     """
 
     name: str
@@ -116,6 +119,7 @@ class ClusterlessRecording:
     sources: dict[str, str] = field(default_factory=dict)
     description: str = ""
     feature_split: tuple[int, int, str] | None = None
+    electrode_ids: list[int] | None = None
 
     @property
     def n_electrodes(self) -> int:
@@ -187,6 +191,7 @@ def build_recording(
     description: str = "",
     position_interpolation: str = "linear",
     feature_split: tuple[int, int, str] | None = None,
+    electrode_ids: Sequence[int] | None = None,
 ) -> ClusterlessRecording:
     """Put tracked position and spikes on the regular decode grid (see module docstring).
 
@@ -208,7 +213,7 @@ def build_recording(
     description : str, optional
     position_interpolation : {"linear", "nearest"}, optional
         How tracked position and speed are put on the grid.
-    feature_split : tuple, optional
+    feature_split, electrode_ids : optional
         See :class:`ClusterlessRecording`.
 
     Returns
@@ -263,6 +268,7 @@ def build_recording(
         sources=dict(sources or {}),
         description=description,
         feature_split=feature_split,
+        electrode_ids=None if electrode_ids is None else [int(e) for e in electrode_ids],
     )
 
 
@@ -414,6 +420,7 @@ def load_clusterless_cache_npz(
         description=description,
         position_interpolation=position_interpolation,
         feature_split=feature_split,
+        electrode_ids=sort_groups,
     )
 
 
