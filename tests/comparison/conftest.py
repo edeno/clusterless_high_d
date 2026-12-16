@@ -2,13 +2,19 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from pathlib import Path
 
 import numpy as np
 import pytest
 
-from clusterless_high_d.comparison.data import ClusterlessRecording, HeldOutSplit, build_recording
+from clusterless_high_d.comparison.data import (
+    ClusterlessRecording,
+    HeldOutSplit,
+    build_recording,
+    overlaps_interval,
+)
 
 BIN = 0.002
 
@@ -109,6 +115,23 @@ def recording(session) -> ClusterlessRecording:
 @pytest.fixture(scope="session")
 def split(recording) -> HeldOutSplit:
     return HeldOutSplit.from_recording(recording, fold=1)
+
+
+def with_gaps(recording: ClusterlessRecording, gaps: list) -> ClusterlessRecording:
+    """The recording with its gaps declared. Its spikes there stay, as an artifact's would."""
+    missing = overlaps_interval(recording.time, recording.bin_seconds, gaps)
+    return dataclasses.replace(recording, is_observed=~missing)
+
+
+@pytest.fixture(scope="session")
+def gapped(recording) -> ClusterlessRecording:
+    """Two gaps inside fold 1, which is 24 to 48 s."""
+    return with_gaps(recording, [(30.0, 31.0), (40.0, 40.5)])
+
+
+@pytest.fixture(scope="session")
+def gapped_split(gapped) -> HeldOutSplit:
+    return HeldOutSplit.from_recording(gapped, fold=1)
 
 
 @pytest.fixture(scope="session")

@@ -569,7 +569,9 @@ class HeldOutSplit:
     is_held, is_training : NDArray[np.bool_], shape (n_time,)
         Held-out and training decode bins. Unobserved bins are neither.
     runs : list of NDArray[np.intp]
-        Contiguous runs of held-out bins; each is predicted with its own call.
+        Contiguous stretches of the fold; each is predicted with its own call. A stretch
+        goes straight through its unobserved bins, which are decoded as missing
+        (:meth:`missing`) and not scored.
     bin_seconds : float
     """
 
@@ -607,12 +609,10 @@ class HeldOutSplit:
         observed = recording.is_observed
         if observed is None:
             observed = np.ones(recording.time.size, bool)
-        # a lone bin between two gaps has no neighbour to decode with
-        runs = [r for r in contiguous_runs((labels == fold) & observed) if len(r) > 1]
-        if not runs:
+        is_held = (labels == fold) & observed
+        if not is_held.any():
             raise ValueError(f"fold {fold} of {recording.name!r} has no observed time")
-        is_held = np.zeros(recording.time.size, bool)
-        is_held[np.concatenate(runs)] = True
+        runs = contiguous_runs(labels == fold)
         is_training = (labels != fold) & observed
         return cls(fold, n_folds, scheme, is_held, is_training, runs, recording.bin_seconds)
 
@@ -625,6 +625,11 @@ class HeldOutSplit:
     def training_seconds(self) -> float:
         """Training time, seconds."""
         return float(self.is_training.sum() * self.bin_seconds)
+
+    def missing(self, run: NDArray[np.intp]) -> NDArray[np.bool_] | None:
+        """Which of a run's bins are unobserved, as ``predict`` takes it (None if none are)."""
+        missing = ~self.is_held[run]
+        return missing if missing.any() else None
 
     def spike_bins(self, recording: ClusterlessRecording) -> list[NDArray[np.intp]]:
         """Nearest decode bin of every spike, per electrode.
@@ -650,9 +655,12 @@ class HeldOutSplit:
     def run_spikes(
         self, recording: ClusterlessRecording, run: NDArray[np.intp]
     ) -> tuple[list[NDArray[np.float64]], list[NDArray[np.float64]]]:
-        """Spike times and marks of every electrode inside one held-out run."""
+        """Spike times and marks of every electrode in one run's observed bins."""
         start, stop = self.run_bounds(recording, run)
         selected = [(s >= start) & (s < stop) for s in recording.spike_times]
+        if self.missing(run) is not None:
+            bins = self.spike_bins(recording)
+            selected = [k & self.is_held[b] for k, b in zip(selected, bins, strict=True)]
         return (
             [s[k] for s, k in zip(recording.spike_times, selected, strict=True)],
             [m[k] for m, k in zip(recording.marks, selected, strict=True)],

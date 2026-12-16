@@ -162,6 +162,7 @@ def decompose_information(
     for run in split.runs:
         edges = np.asarray(time_edges_from_centers(recording.time[run]))
         durations = np.diff(edges)
+        exposure = durations * split.is_held[run]  # none in the bins decoded as missing
         run_time = recording.time[run]
         run_position = recording.position[run]
         row_position = snap_off_track_positions(
@@ -174,7 +175,7 @@ def decompose_information(
             make_spline_predict_matrix(encoding["emission_design_info"], row_position),
             dtype=jnp.float32,
         )
-        background -= float(durations.sum()) * background_rate(n)
+        background -= float(exposure.sum()) * background_rate(n)
         spike_times, marks = split.run_spikes(recording, run)
         for e, (times, electrode_marks) in enumerate(zip(spike_times, marks, strict=True)):
             n_held_spikes[e] += times.size
@@ -218,7 +219,7 @@ def decompose_information(
                     logsumexp(log_density + np.log(at_spikes), axis=1), log_background
                 )
                 out[name][e, 0] += float(np.sum(spike_term + log_duration))
-                out[name][e, 1] -= float(np.sum(durations * at_rows.sum(axis=1)))
+                out[name][e, 1] -= float(np.sum(exposure * at_rows.sum(axis=1)))
     held = split.held_seconds
     return {
         **out,

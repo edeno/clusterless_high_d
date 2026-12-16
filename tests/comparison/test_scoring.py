@@ -9,6 +9,7 @@ import pytest
 
 from clusterless_high_d.comparison.candidates import parse_candidate
 from clusterless_high_d.comparison.data import HeldOutSplit, build_recording, overlaps_interval
+from clusterless_high_d.comparison.metrics import RUN_SPEED
 from clusterless_high_d.comparison.scoring import (
     ReferenceCache,
     _trajectory_design,
@@ -19,6 +20,7 @@ from clusterless_high_d.comparison.scoring import (
     refit_reference_key,
     score_fold,
 )
+from clusterless_high_d.cv import contiguous_runs
 from comparison.conftest import recording_from_session
 
 
@@ -175,6 +177,18 @@ def test_a_declared_gap_does_not_look_like_silence(session, recording, mark_glm)
     expected = np.mean(encoding_model(mark_glm)["summed_ground_process_intensity"])
     assert mean_rate(declared) == pytest.approx(expected, rel=0.05)
     assert mean_rate(undeclared) == pytest.approx(0.75 * expected, rel=0.05)
+
+
+def test_gaps_are_decoded_as_missing_and_not_scored(mark_glm, gapped, gapped_split):
+    out = predict_held_out(mark_glm, gapped, gapped_split, with_metrics=True)
+    # the Local likelihood has no memory, so decoding each observed stretch alone agrees
+    pieces = dataclasses.replace(gapped_split, runs=contiguous_runs(gapped_split.is_held))
+    assert len(pieces.runs) == 3
+    alone = predict_held_out(mark_glm, gapped, pieces)
+    assert out.local_log_likelihood == pytest.approx(alone.local_log_likelihood, abs=0.05)
+    running = gapped_split.is_held & (gapped.speed > RUN_SPEED)
+    assert out.metrics["n_running_bins"] == running.sum()
+    assert sum(out.state_occupancy.values()) == pytest.approx(1.0, abs=1e-4)
 
 
 def test_frozen_flat_is_flat_everywhere_for_the_eigenmode_basis(session):

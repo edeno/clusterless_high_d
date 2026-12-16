@@ -10,7 +10,12 @@ from clusterless_high_d.comparison.candidates import parse_candidate
 from clusterless_high_d.comparison.data import HeldOutSplit
 from clusterless_high_d.comparison.jobs import Job, run_job
 from clusterless_high_d.comparison.scoring import encoding_model, fit_detector, frozen_flat
-from comparison.conftest import recording_from_session, simulate_session, write_cache_npz
+from comparison.conftest import (
+    recording_from_session,
+    simulate_session,
+    with_gaps,
+    write_cache_npz,
+)
 
 IDS = [10, 11, 12, 13]
 DRIVER, TARGET = [10, 12], [11, 13]
@@ -110,6 +115,34 @@ def test_score_decoder_ignores_the_target_spikes(target, model, four, fold):
     with_spikes = hoe.score_decoder(target, model, four, fold, parts=["identity"])["identity"]
     without = hoe.score_decoder(target, model, silent, fold, parts=["identity"])["identity"]
     np.testing.assert_array_equal(with_spikes, without)
+
+
+def test_gap_bins_are_not_scored(target, model, four):
+    gapped = with_gaps(four, [(30.0, 31.0)])
+    split = HeldOutSplit.from_recording(gapped, fold=1)
+    with_gap = hoe.build_target(model, gapped, split, DRIVER, TARGET)
+    np.testing.assert_array_equal(with_gap.bins, np.flatnonzero(split.is_held))
+    same = np.isin(target.bins, with_gap.bins)
+    np.testing.assert_allclose(with_gap.identity, target.identity[same], atol=1e-2)
+    score = hoe.score_decoder(with_gap, model, gapped, split, parts=["identity"])["identity"]
+    whole = hoe.score_decoder(
+        target, model, four, HeldOutSplit.from_recording(four, 1), ["identity"]
+    )
+    assert score.shape == with_gap.bins.shape
+    away = np.abs(with_gap.time - 30.5) > 2.5  # the gap changes the decode only nearby
+    np.testing.assert_allclose(score[away], whole["identity"][same][away], atol=1e-2)
+
+    # taken for silence, the gap would end in the No-Spike state (column 1)
+    after = np.flatnonzero(with_gap.time > 31.0)[0]
+    quiet = [(t > 30.0) & (t < 31.0) for t in four.spike_times]
+    silenced = dataclasses.replace(
+        four,
+        spike_times=[t[~q] for t, q in zip(four.spike_times, quiet, strict=True)],
+        marks=[m[~q] for m, q in zip(four.marks, quiet, strict=True)],
+    )
+    silent = hoe.decode_electrodes(model, silenced, HeldOutSplit.from_recording(four, 1), DRIVER)
+    posterior = hoe.decode_electrodes(model, gapped, split, DRIVER)
+    assert posterior[after, 1] < 0.1 < silent[same][after, 1]
 
 
 def test_shared_rate_gain_recovers_a_shared_rate():

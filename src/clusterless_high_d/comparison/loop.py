@@ -167,8 +167,11 @@ def score_loop_fold(
     for run in split.runs:
         spike_times, marks = split.run_spikes(recording, run)
         edges = time_edges_from_centers(recording.time[run])
+        observed = split.is_held[run]
         full = np.asarray(
-            classifier.compute_log_likelihood(None, None, spike_times, marks, time_edges=edges),
+            classifier.compute_log_likelihood(
+                None, None, spike_times, marks, time_edges=edges, is_missing=split.missing(run)
+            ),
             float,
         )[:, : centres.size]  # every state sees the same likelihood of position
         parts = {"full": full}
@@ -178,12 +181,13 @@ def score_loop_fold(
                 full, counts, rates, recording.bin_seconds
             )
         for name, part in parts.items():
+            part[~observed] = 0.0
             tiled = jnp.asarray(np.tile(part, n_states), jnp.float32)
             posterior = np.asarray(smooth(tiled, transition, initial))
             by_position = posterior.reshape(len(run), n_states, -1).sum(axis=1)
-            decoded.setdefault(name, []).append(centres[by_position.argmax(axis=1)])
+            decoded.setdefault(name, []).append(centres[by_position.argmax(axis=1)][observed])
 
-    held = np.concatenate(split.runs)
+    held = np.flatnonzero(split.is_held)
     running = recording.speed[held] > run_speed
     animal = env_coordinates(env, recording.position[held])[running, 0]
     error = partial(loop_distance, length=length)

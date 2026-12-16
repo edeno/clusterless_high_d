@@ -140,6 +140,7 @@ def predict_held_out(
             time_edges=time_edges_from_centers(recording.time[run]),
             position=recording.position[run],
             position_time=recording.time[run],
+            is_missing=split.missing(run),
             return_outputs="log_likelihood",
         )
         seconds += time.perf_counter() - start
@@ -147,10 +148,13 @@ def predict_held_out(
         is_local = result["state"].values == "Local"
         local += float(np.sum(result["log_likelihood"].values[:, is_local], dtype=np.float64))
         if metrics is not None:
-            metrics.add(result, recording.position[run], recording.speed[run])
+            observed = split.is_held[run]
+            # without a speed, a missing bin is not a running bin
+            speed = np.where(observed, recording.speed[run], np.nan)
+            metrics.add(result, recording.position[run], speed)
             probabilities = result["acausal_state_probabilities"]
             names = [str(s) for s in probabilities["states"].values]
-            run_sum = np.asarray(probabilities.values, np.float64).sum(axis=0)
+            run_sum = np.asarray(probabilities.values, np.float64)[observed].sum(axis=0)
             occupancy_sum = run_sum if occupancy_sum is None else occupancy_sum + run_sum
         del result
     prediction = HeldOutPrediction(marginal, local, seconds)

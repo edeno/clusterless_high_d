@@ -326,13 +326,19 @@ def build_target(
         raise ValueError("the two recordings are not on the same decode grid")
     target = _indices(recording, target_electrodes)
     restricted = restrict_to_electrodes(judge, target)
-    held = np.concatenate(split.runs)
-    expected = -np.concatenate(
-        [_log_likelihood(restricted, recording, target, run, silent=True) for run in split.runs]
-    )
-    total = np.concatenate(
-        [_log_likelihood(restricted, recording, target, run) for run in split.runs]
-    )
+    held = np.flatnonzero(split.is_held)
+
+    def held_out(silent: bool) -> NDArray[np.float64]:
+        return np.concatenate(
+            [
+                _log_likelihood(restricted, recording, target, run, silent=silent)[
+                    split.is_held[run]
+                ]
+                for run in split.runs
+            ]
+        )
+
+    expected, total = -held_out(silent=True), held_out(silent=False)
     n_spikes = spike_counts(recording, split, target)
     count = n_spikes[held, None] * np.log(expected) - expected
     at_animal = -_log_likelihood(
@@ -376,9 +382,10 @@ def decode_electrodes(
             time_edges=time_edges_from_centers(recording.time[run]),
             position=recording.position[run],
             position_time=recording.time[run],
+            is_missing=split.missing(run),
         )
         values = np.asarray(result["acausal_posterior"].values, np.float32)
-        posterior.append(_interior(restricted, values))
+        posterior.append(_interior(restricted, values)[split.is_held[run]])
     return np.concatenate(posterior)
 
 
@@ -410,7 +417,7 @@ def score_decoder(
     """
     if _fold(split) != target.fold:
         raise ValueError(f"the decoder's fold {_fold(split)} is not the target's {target.fold}")
-    if not np.array_equal(recording.time[np.concatenate(split.runs)], target.time):
+    if not np.array_equal(recording.time[split.is_held], target.time):
         raise ValueError("the decoder's recording is not on the target's decode grid")
     if not _same_layout(_layout(detector), target.layout):
         raise ValueError("the decoder's states or place bins differ from the judge's")

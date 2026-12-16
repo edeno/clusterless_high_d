@@ -195,8 +195,8 @@ fingerprint of the loaded arrays.
 
 **Gaps.** Time when spikes could not be recorded must not count as silence. The cache's
 `recording_gaps`, an entry's `artifacts` file and, with `max_tracking_gap`, long stretches of
-lost tracking are left out of both training and scoring. A held-out stretch with a gap in it
-is decoded as separate runs.
+lost tracking are left out of both training and scoring. A held-out stretch is decoded
+straight through its gaps, with those bins marked as missing.
 
 **Features per fold.** PCA features are fitted on training spikes, so each fold has its own
 file. Put `{fold}` in `features` and the harness loads the right one; loading a file for

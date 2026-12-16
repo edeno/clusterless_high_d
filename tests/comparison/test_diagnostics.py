@@ -53,6 +53,13 @@ def test_decomposition_reproduces_the_detector_local_likelihood(
     assert d["n_held_spikes"].sum() == split.n_held_spikes(recording)
 
 
+def test_decomposition_leaves_gaps_out(mark_glm, gapped, gapped_split):
+    d = dg.decompose_information(mark_glm, gapped, gapped_split)
+    full = d["full"].sum() + d["background"]
+    assert abs(full - d["detector_local_log_likelihood"]) < 1e-6 * abs(full)
+    assert d["n_held_spikes"].sum() == gapped_split.n_held_spikes(gapped)
+
+
 def test_mark_density_difference_is_zero_for_the_same_mixtures(mark_glm, recording, split):
     result = dg.mark_density_difference(
         mark_glm, frozen_flat(mark_glm, recording, split), recording, split

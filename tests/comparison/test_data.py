@@ -274,7 +274,7 @@ class TestGaps:
         split = HeldOutSplit.from_recording(recording, 1)  # 24 to 48 s
         assert not (split.is_held & split.is_training).any()
         np.testing.assert_array_equal(split.is_held | split.is_training, recording.is_observed)
-        assert len(split.runs) == 2
+        assert len(split.runs) == 1  # decoded straight through, with the gap marked missing
         assert split.held_seconds == pytest.approx(23.0, abs=0.02)
         for times, trains in zip(
             recording.spike_times, split.training_spikes(recording), strict=True

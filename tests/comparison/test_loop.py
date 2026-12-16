@@ -4,6 +4,7 @@ import networkx as nx
 import numpy as np
 import pytest
 
+from clusterless_high_d.comparison import loop
 from clusterless_high_d.comparison.candidates import parse_candidate
 from clusterless_high_d.comparison.data import HeldOutSplit, build_recording
 from clusterless_high_d.comparison.loop import (
@@ -13,6 +14,7 @@ from clusterless_high_d.comparison.loop import (
     smooth,
     split_total_count,
 )
+from comparison.conftest import with_gaps
 
 PROBE = "probe:6:nogeom:full:none:20@noise_covariances=measured"
 
@@ -123,3 +125,24 @@ def test_decodes_a_loop_and_agrees_with_the_package(loop_recording):
 def test_a_track_that_is_not_a_single_edge_is_refused(recording, split):
     with pytest.raises(ValueError, match="exactly one edge"):
         score_loop_fold(parse_candidate(PROBE), recording, split)
+
+
+def test_a_gap_in_a_loop_is_not_scored(loop_recording, monkeypatch):
+    evidence = []
+
+    def record(log_likelihood, transition, initial):
+        evidence.append(np.asarray(log_likelihood))
+        return smooth(log_likelihood, transition, initial)
+
+    monkeypatch.setattr(loop, "smooth", record)
+    gapped = with_gaps(loop_recording, [(45.0, 47.0)])
+    split = HeldOutSplit.from_recording(gapped, fold=2)  # 40 to 60 s
+    out = score_loop_fold(parse_candidate(PROBE), gapped, split)
+    assert out["n_scored_bins"] == split.is_held.sum() < 9010
+    assert out["decodes"]["full"]["median_cm"] < 5
+    assert out["decodes"]["identity"]["median_cm"] < 5
+    (run,) = split.runs
+    assert len(evidence) == 3  # full, count and identity
+    for log_likelihood in evidence:
+        np.testing.assert_array_equal(log_likelihood[~split.is_held[run]], 0.0)
+        assert np.all(np.any(log_likelihood[split.is_held[run]] != 0.0, axis=1))
