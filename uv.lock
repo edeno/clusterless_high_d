@@ -605,7 +605,7 @@ requires-dist = [
     { name = "jupyter", marker = "extra == 'dev'", specifier = ">=1.0.0" },
     { name = "kachery-cloud" },
     { name = "matplotlib", specifier = ">=3.7.0" },
-    { name = "non-local-detector", git = "https://github.com/LorenFrankLab/non_local_detector.git?rev=95479de316d1b92c448075cf5ead57f2ded572b2" },
+    { name = "non-local-detector", git = "https://github.com/LorenFrankLab/non_local_detector.git?rev=9eaf0c42d8e4ceb5195c2faffb5718625ad0c63e" },
     { name = "notebook", marker = "extra == 'dev'", specifier = ">=7.0.0" },
     { name = "numpy", specifier = ">=1.24.0" },
     { name = "pandas", specifier = ">=2.0.0" },
@@ -2533,8 +2533,8 @@ wheels = [
 
 [[package]]
 name = "non-local-detector"
-version = "0.6.10.dev2376+g95479de31"
-source = { git = "https://github.com/LorenFrankLab/non_local_detector.git?rev=95479de316d1b92c448075cf5ead57f2ded572b2#95479de316d1b92c448075cf5ead57f2ded572b2" }
+version = "0.6.10.dev2828+g9eaf0c42d"
+source = { git = "https://github.com/LorenFrankLab/non_local_detector.git?rev=9eaf0c42d8e4ceb5195c2faffb5718625ad0c63e#9eaf0c42d8e4ceb5195c2faffb5718625ad0c63e" }
 dependencies = [
     { name = "jax", version = "0.6.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
     { name = "jax", version = "0.7.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },

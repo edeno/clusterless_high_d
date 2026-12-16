@@ -29,10 +29,10 @@ them on any other fold is refused.
 
 ## `non_local_detector` version
 
-`log_rate_smoothness_length` (the 10 cm place-map prior) and the count/identity split
-need a newer `non_local_detector` than the commit pinned in `pyproject.toml`. They were
-run with commit `9eaf0c42` on `PYTHONPATH`. The end-to-end loop test is skipped on
-builds without `electrode_ground_intensity`.
+`pyproject.toml` pins commit `9eaf0c42`, the first pin with `log_rate_smoothness_length`
+(the 10 cm place-map prior) and the electrode rates the count/identity split needs.
+Harness results from before this pin were made with commit `95479de3` and may not
+reproduce exactly; every result records the version it used.
 
 ## Reading the results
 
