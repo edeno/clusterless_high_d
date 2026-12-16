@@ -149,6 +149,27 @@ class TestRegistry:
             load_recording("a", registry)
 
 
+def test_spike_bins_do_not_drift_at_clock_times():
+    start = 1_764_798_338.0  # a float64 grid is spaced 2.00009 ms here
+    tracked = np.arange(start, start + 600, 0.02)
+    spikes = np.sort(np.random.default_rng(0).uniform(start, start + 599, 2000))
+    recording = build_recording(
+        name="x",
+        position_time=tracked,
+        position=np.zeros(tracked.size),
+        speed=np.zeros(tracked.size),
+        spike_times=[spikes],
+        marks=[np.zeros((spikes.size, 1))],
+        bin_seconds=BIN,
+        environment={"place_bin_size": 2.0},
+    )
+    split = HeldOutSplit.from_recording(recording, 0)
+    (bins,) = split.spike_bins(recording)
+    assert np.abs(recording.time[bins] - recording.spike_times[0]).max() < 0.51 * BIN
+    in_runs = sum(len(split.run_spikes(recording, run)[0][0]) for run in split.runs)
+    assert in_runs == (~split.training_spikes(recording)[0]).sum()
+
+
 class TestPositionAndFeatures:
     def test_nearest_interpolation_takes_tracked_samples(self):
         kwargs = {

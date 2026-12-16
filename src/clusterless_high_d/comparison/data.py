@@ -534,12 +534,14 @@ class HeldOutSplit:
         return float((~self.is_held).sum() * self.bin_seconds)
 
     def spike_bins(self, recording: ClusterlessRecording) -> list[NDArray[np.intp]]:
-        """Nearest decode bin of every spike, per electrode."""
-        n_time = recording.time.size
-        return [
-            np.clip(np.round((s - recording.time[0]) / self.bin_seconds).astype(int), 0, n_time - 1)
-            for s in recording.spike_times
-        ]
+        """Nearest decode bin of every spike, per electrode.
+
+        Looked up in the grid itself: at clock times near 1.7e9 s a float64 grid is
+        spaced 2.00009 ms, not 2 ms, and dividing by ``bin_seconds`` ends a 20-minute
+        session 29 bins off.
+        """
+        between = (recording.time[:-1] + recording.time[1:]) / 2
+        return [np.searchsorted(between, s, side="right") for s in recording.spike_times]
 
     def training_spikes(self, recording: ClusterlessRecording) -> list[NDArray[np.bool_]]:
         """Per electrode, whether each spike falls in a training bin."""
