@@ -112,15 +112,15 @@ def compute_ahead_behind_distance(results, env, position_info):
     results : xr.Dataset
         Output of ``run_contfrag_decode``.
     env : Environment
-        The fitted environment; ``track_graphDD`` + ``edges_`` define the 2D
-        geodesic.
+        The fitted environment returned by ``run_contfrag_decode``.
     position_info : pd.DataFrame
         Needs ``position_x``, ``position_y``, ``velocity_x``, ``velocity_y``.
 
     Returns
     -------
     NDArray, shape (n_time,)
-        Signed ahead/behind distance (cm).
+        Signed ahead/behind distance (cm). NaN where no path joins the two bins, which
+        happens for a few samples at the very edge of the animal's range.
     """
     from non_local_detector.analysis.distance2D import (
         get_ahead_behind_distance2D,
@@ -128,25 +128,12 @@ def compute_ahead_behind_distance(results, env, position_info):
 
     map_xy = decoded_map_position(results)
     head_position = position_info[["position_x", "position_y"]].to_numpy()
-    # head_direction is a heading ANGLE in radians (the function computes
-    # cos(head_direction - map_direction)); the docstring's "(n_time, 2)" is
-    # misleading. Use the movement heading (orientation is unreliable for these
-    # DLC epochs).
+    # Use the movement heading (orientation is unreliable for these DLC epochs).
     head_direction = np.arctan2(
         position_info["velocity_y"].to_numpy(),
         position_info["velocity_x"].to_numpy(),
     )
-    # precomputed_distance=False: the precomputed path in this nld build calls
-    # .items() on an nx.shortest_path generator (broken under networkx >=3),
-    # so we use the per-time-point path instead.
-    return get_ahead_behind_distance2D(
-        head_position,
-        head_direction,
-        map_xy,
-        track_graph=env.track_graphDD,
-        edges=env.edges_,
-        precomputed_distance=False,
-    )
+    return get_ahead_behind_distance2D(head_position, head_direction, map_xy, environment=env)
 
 
 def _build_environment(
@@ -200,6 +187,7 @@ def run_contfrag_decode(
     ----------
     position_info : pd.DataFrame
         Time-indexed position (needs ``position_x``, ``position_y``, ``speed``).
+        Samples may be unevenly spaced or missing.
     spikes : dict
         Output of ``load_spikes_by_area``.
     area_match : str
@@ -232,14 +220,18 @@ def run_contfrag_decode(
     Returns
     -------
     results : xr.Dataset
-        Posterior + state probabilities over time.
+        Posterior + state probabilities, one row per position sample. The session is
+        decoded in even bins as wide as the median sample spacing, and each sample gets
+        the bin it falls in. Bins inside a tracking gap are decoded but never train.
     detector : ContFrag{Clusterless,SortedSpikes}Classifier
     env : Environment
+        The fitted environment.
     """
     from non_local_detector import (
         ContFragClusterlessClassifier,
         ContFragSortedSpikesClassifier,
     )
+    from non_local_detector.time_edges import calculate_time_edges
 
     env = _build_environment(is_1d, track_graph_name)
 
@@ -254,6 +246,13 @@ def run_contfrag_decode(
     else:
         is_training = position_info["speed"].to_numpy() > speed_threshold
     sampling_frequency = float(1.0 / np.median(np.diff(time)))
+    start = time[0] - 0.5 / sampling_frequency
+    time_edges = calculate_time_edges(
+        [start, time[-1] + 2 / sampling_frequency], sampling_frequency, trim=True
+    )
+    bin_time = (time_edges[:-1] + time_edges[1:]) / 2
+    nearest = np.searchsorted((time[:-1] + time[1:]) / 2, bin_time)
+    tracked = np.abs(bin_time - time[nearest]) <= 1 / sampling_frequency
 
     spike_times, features = gather_area_spikes(spikes, area_match, modality)
     if modality == "clusterless" and mark_transform != "raw":
@@ -277,11 +276,11 @@ def run_contfrag_decode(
     )
 
     common = {
-        "position_time": time,
-        "position": position,
+        "position_time": bin_time,
+        "position": np.column_stack([np.interp(bin_time, time, x) for x in position.T]),
         "spike_times": spike_times,
-        "time": time,
-        "is_training": is_training,
+        "time_edges": time_edges,
+        "is_training": is_training[nearest] & tracked,
     }
 
     if modality == "clusterless":
@@ -310,4 +309,6 @@ def run_contfrag_decode(
     else:
         raise ValueError(f"Unknown modality {modality!r}")
 
-    return results, detector, env
+    sample_bins = np.searchsorted(time_edges, time, side="right") - 1
+    results = results.isel(time=sample_bins).assign_coords(time=time)
+    return results, detector, detector.environments_[0]
