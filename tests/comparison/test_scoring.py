@@ -6,8 +6,10 @@ import numpy as np
 import pytest
 
 from clusterless_high_d.comparison.candidates import parse_candidate
+from clusterless_high_d.comparison.data import HeldOutSplit, build_recording
 from clusterless_high_d.comparison.scoring import (
     ReferenceCache,
+    _trajectory_design,
     encoding_model,
     fit_detector,
     frozen_flat,
@@ -146,3 +148,28 @@ def test_held_out_spikes_do_not_change_the_fit(recording, split, mark_glm):
         strict=True,
     ):
         np.testing.assert_allclose(a.means, b.means, rtol=1e-6)
+
+
+def test_frozen_flat_is_flat_everywhere_for_the_eigenmode_basis(session):
+    """A 2D arena mostly unvisited by the training path leaves modes undetermined."""
+    time = session["time"]
+    angle = 2 * np.pi * np.minimum(time, 60.0) / 60.0  # a slow loop, then still
+    recording = build_recording(
+        name="arena",
+        position_time=time,
+        position=40 + 30 * np.column_stack([np.cos(angle), np.sin(angle)]),
+        speed=session["speed"],
+        spike_times=session["spike_times"],
+        marks=session["marks"],
+        bin_seconds=0.002,
+        environment={"place_bin_size": 4.0},
+    )
+    fold = HeldOutSplit.from_recording(recording, fold=1)
+    candidate = parse_candidate("markglm:2@log_rate_smoothness_length=10.0")
+    detector, _ = fit_detector(candidate, recording, fold)
+    encoding = encoding_model(frozen_flat(detector, recording, fold))
+    assert type(encoding["emission_design_info"]).__name__ == "EigenmodeBasis"
+    design = _trajectory_design(encoding, recording, recording.time[fold.is_held][::5])
+    for coefficients in encoding["rate_coefficients"]:
+        log_rates = np.asarray(design, float) @ np.asarray(coefficients).T
+        assert np.ptp(log_rates, axis=0).max() < 2e-3

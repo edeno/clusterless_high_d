@@ -204,6 +204,21 @@ def component_trajectory_rates(
     return rates
 
 
+def constant_coefficients(
+    encoding: dict[str, Any], design: NDArray[np.float64]
+) -> NDArray[np.float64]:
+    """Coefficients of the rate-map basis that give 1 at every position, shape (n_columns,)."""
+    if type(encoding["emission_design_info"]).__name__ == "EigenmodeBasis":
+        # Column 0 is the intercept. Least squares is not unique here when the trajectory
+        # leaves some modes undetermined, and is then wrong away from the trajectory.
+        return np.eye(design.shape[1])[0]
+    coefficients, *_ = np.linalg.lstsq(design, np.ones(design.shape[0]), rcond=None)
+    residual = np.abs(design @ coefficients - 1.0).max()
+    if residual >= 1e-4:
+        raise ValueError(f"spline basis does not span constants (residual {residual:.3g})")
+    return coefficients
+
+
 def frozen_flat(
     detector: Any,
     recording: ClusterlessRecording,
@@ -241,11 +256,7 @@ def frozen_flat(
     design = _trajectory_design(
         encoding, recording, training_trajectory_times(recording, split, stride)
     )
-    design64 = np.asarray(design, float)
-    ones_coefficients, *_ = np.linalg.lstsq(design64, np.ones(design64.shape[0]), rcond=None)
-    residual = np.abs(design64 @ ones_coefficients - 1.0).max()
-    if residual >= 1e-4:
-        raise ValueError(f"spline basis does not span constants (residual {residual:.3g})")
+    ones_coefficients = constant_coefficients(encoding, np.asarray(design, float))
     total = 0.0
     for electrode, rate in enumerate(component_trajectory_rates(encoding, design)):
         if rate is None:
