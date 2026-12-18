@@ -185,3 +185,19 @@ def test_hard_check_passes_without_isolated_same_channel_doubles(toy_run):
     doubles = _load_script().build_report(toy_run)["double_detections"]
     assert doubles["same_channel"] == 2
     assert doubles["same_channel_isolated"] == 0 and doubles["hard_check_passed"] is True
+
+
+def test_same_channel_pairs_counts_only_close_same_channel_pairs():
+    """A same-channel pair within 0.5 ms is counted with its gap and amplitude ratio; other pairs are not."""
+    spec = importlib.util.spec_from_file_location(
+        "sim_duplicate_report", SCRIPT.with_name("sim_duplicate_report.py")
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    time = np.array([1.0, 1.0003, 2.0, 2.0002, 3.0, 3.0007])
+    channel = np.array([5, 5, 5, 6, 7, 7])  # 2.0002 is on another channel; 3.0007 is 0.7 ms later
+    amp = np.array([-100.0, -50.0, -80.0, -90.0, -70.0, -70.0])
+    first, second, gap_ms, ratio = module.same_channel_pairs(time, channel, amp)
+    assert (first.tolist(), second.tolist()) == ([0], [1])
+    np.testing.assert_allclose(gap_ms, [0.3], atol=1e-6)
+    np.testing.assert_allclose(ratio, [0.5])
