@@ -127,6 +127,16 @@ real data.
   template, then extrapolate before launching the full library. BBP cortical cell models stand in for MEC
   cells; note it in the report.
 
+### Basic version first (Eric, 2026-12-18)
+
+Before any full-size template library, recording or GPU decode, one small version runs end to end and its
+outputs are checked by eye and by assertion: a few minutes of the recorded path, a few dozen sorted-unit
+copies on a short stretch of the shank, L0 only, a small template library. It goes through every stage —
+template build, matching, spike trains, `gen_recordings`, preprocessing, detection, clips, features, one
+decode, every diagnostic — with checks that the known truth comes back (detected spikes line up with the
+planted ones, simulated units measure at their target depth and amplitude, the oracle decode with true
+fields is good, the manifest is complete). Only then are the full-size runs estimated and launched.
+
 ### Layer ladder
 
 Each layer adds one thing to the one before. L0–L3 are required; L4 only if the measured drift is
