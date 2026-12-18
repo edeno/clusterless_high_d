@@ -241,6 +241,31 @@ extraction is not to be modified. Spyglass's `tests/spikesorting/v2/fixtures/mea
       `configs/sim/phaseA.yaml`. Record wall time and peak memory, and extrapolate to 727 s × 3.2 mm.
 - [ ] Commit (config included; not the outputs).
 
+### Task 5b: Decodes from the truth, before extraction (Eric, 2026-12-18)
+
+A cheap end-to-end check of clock, position and fields before any time goes into extraction: decode
+the Phase A session from the planted spikes themselves.
+
+**Files:**
+- Create: `src/clusterless_high_d/mearec_sim/oracle.py`, `scripts/decode_sim_truth.py`
+- Test: `tests/mearec_sim/test_oracle.py`
+
+**Interfaces:**
+- Produces: `oracle_log_likelihood(fields: NDArray, spike_times: list[NDArray], time_edges: NDArray,
+  bin_centers_cm: NDArray) -> NDArray` shape (n_time, n_bins), the Poisson likelihood with the true
+  fields; `decode_sim_truth.py RUN_DIR FOLD OUT.json` scores (i) the oracle and (ii) a sorted-spikes
+  decode fitted on the training folds with the true unit identities (the same sorted decoder and
+  settings that gave 5.4–5.5 cm on real gio053; find them in `public/decode/` and state which), both
+  through `comparison.loop.score_loop_fold`'s error rules (`loop_distance`, speed > 4 cm/s), from the
+  NWB `units` table and position — no extraction outputs.
+
+- [ ] Write `test_oracle_matches_poisson_by_hand` (3 units, 2 bins, by-hand values — **hard**, 1e-10).
+- [ ] Implement; run both decodes on Phase A v2 on CPU, folds as the real data use them (blocked, the
+      folds that fall inside 0–180 s; say which).
+- [ ] Checks: oracle error ≤ sorted error (**target**); sorted error of the same order as real gio053's
+      5.4–5.5 cm (**target**: tens of cm means a clock, position or field bug — stop and investigate).
+- [ ] Commit.
+
 ### Task 6: Extraction and truth checks on the Phase A session
 
 **Files:**
@@ -269,9 +294,9 @@ extraction is not to be modified. Spyglass's `tests/spikesorting/v2/fixtures/mea
 **Files:**
 - Modify: `configs/comparison_datasets.yaml` (add `sim_phaseA` and `sim_phaseA_whole_shank` entries
   modelled on `npI3_20190421_vr` and `npI3_20190421_vr_whole_shank`)
-- Create: `src/clusterless_high_d/mearec_sim/oracle.py`, `scripts/decode_sim_truth.py`
 - Create: `scripts/build_whole_shank_cache.py`
-- Test: `tests/mearec_sim/test_oracle.py`, `tests/waveforms/test_whole_shank_cache.py`
+- Test: `tests/waveforms/test_whole_shank_cache.py`
+- Consumes: Task 5b's oracle and true-identity sorted results for the order check.
 
 **Interfaces:**
 - Produces: `build_whole_shank_cache.py SESSION_DATA_DIR OUT_DIR [--radius-um 260] [--threshold 60]`
@@ -280,18 +305,11 @@ extraction is not to be modified. Spyglass's `tests/spikesorting/v2/fixtures/mea
   replacements of `public/shank/detect.py` and `prepare.py`; read both originals for the rules: every
   local peak is its own spike, marks are the voltage at the peak sample, amplitudes beyond the radius
   zeroed, probe-wide events dropped where the block extraction dropped them).
-- Produces: `oracle_log_likelihood(fields: NDArray, spike_times: list[NDArray], time_edges: NDArray,
-  bin_centers_cm: NDArray) -> NDArray` shape (n_time, n_bins), the Poisson likelihood with the true
-  fields; `decode_sim_truth.py RUN_DIR FOLD OUT.json` scores the oracle and a sorted-spikes decode
-  with the true unit identities through `comparison.loop.score_loop_fold`'s error rules
-  (`loop_distance`, speed > 4 cm/s).
 
 - [ ] Write `test_whole_shank_cache_reproduces_real` (run on the real gio053 session folder: spike
       samples, channels and marks equal `public/shank/session_r260/cache_thr60.npz` — **hard**, exact;
       a slice of the session is fine for the test, the full comparison is run once and logged).
-- [ ] Write `test_oracle_matches_poisson_by_hand` (3 units, 2 bins, by-hand values — **hard**, 1e-10).
-- [ ] Implement; on the Phase A session run, on CPU: the oracle, the true-identity sorted decode, and
-      one clusterless decode (`decode_loop.py sim_phaseA_whole_shank 2
+- [ ] Implement; on the Phase A session run, on CPU, one clusterless decode (`decode_loop.py sim_phaseA_whole_shank 2
       'probe:64:geom:full:none:100@noise_covariances=measured,log_rate_smoothness_length=10.0,neighborhood_radius=260.0'`;
       reduce K or iterations if CPU time per fit exceeds 1 h, and say so).
 - [ ] Checks: oracle error ≤ sorted error ≤ clusterless error (**target**: an inversion is reported and
