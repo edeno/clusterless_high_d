@@ -124,3 +124,17 @@ def test_unreachable_information_is_reported_not_raised(path):
     target = UnitTarget(0, "sorted", 1200.0, 100.0, 10.0, 6.0)
     result = simulate([target], path)
     assert result.achieved_information_bits[0] < 0.95 * 6.0
+
+
+def test_zero_information_target_gets_a_flat_field(path):
+    """Real units whose cross-validated information is 0 (19 of 110 at 1,000-1,640 um) fire without a field."""
+    sim = simulate([UnitTarget(0, "sorted", 1200.0, 100.0, 5.0, 0.0)], path)
+    assert np.ptp(sim.fields[0]) < 1e-6 * sim.fields[0].max()  # flat to the bisection resolution
+    assert sim.achieved_information_bits[0] == pytest.approx(0.0, abs=1e-9)
+    assert sim.fields[0][0] == pytest.approx(5.0)
+
+
+def test_path_without_running_is_refused(path):
+    time, position, speed = path
+    with pytest.raises(ValueError, match="running"):
+        simulate([UnitTarget(0, "sorted", 1200.0, 100.0, 5.0, 0.5)], (time, position, 0 * speed))

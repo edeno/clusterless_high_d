@@ -51,12 +51,14 @@ def draw_field(
     """``random_field`` redrawn until its information is within 5% of the target.
 
     One draw can fall short when its bumps sit on rarely visited positions; the closest of
-    ``N_FIELD_DRAWS`` draws is kept if none comes within ``INFORMATION_TOLERANCE``.
+    ``N_FIELD_DRAWS`` draws is kept if none comes within ``INFORMATION_TOLERANCE``. A target of
+    0 bits (a cross-validated information clipped at 0) gives the flat field.
     """
     best, best_error = None, np.inf
     for _ in range(N_FIELD_DRAWS):
         field = random_field(rng, occupancy, mean_rate, information)
-        error = abs(spatial_information(field, occupancy) / information - 1)
+        achieved = spatial_information(field, occupancy)
+        error = abs(achieved / information - 1) if information > 0 else achieved
         if error < best_error:
             best, best_error = field, error
         if error <= INFORMATION_TOLERANCE:
@@ -128,6 +130,8 @@ def place_field_trains(
     position_bin, _, running = loop_bins(
         np.asarray(position_cm), np.asarray(speed_cm_s), length_cm, run_speed_cm_s
     )
+    if not running.any():
+        raise ValueError(f"no position sample is running (speed > {run_speed_cm_s} cm/s)")
     occupancy = np.bincount(position_bin[running], minlength=n_bins) / running.sum()
     gain = np.ones(position_time.size) if gain is None else np.asarray(gain, float)
     sample_dt = np.median(np.diff(position_time))
