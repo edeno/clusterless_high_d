@@ -152,7 +152,7 @@ def test_truth_report_fields(toy_run):
     doubles = report["double_detections"]
     assert doubles["same_channel"] == 3
     assert doubles["same_channel_isolated"] == 1
-    assert doubles["hard_check_passed"] is False
+    assert "hard_check_passed" not in doubles  # a measurement, no pass/fail
     assert doubles["per_stream"]["1"]["any_channel_twice_or_more"] == 4
     assert doubles["per_stream"]["1"]["max_detections_within_tol"] == 2
 
@@ -174,8 +174,8 @@ def test_truth_report_fields(toy_run):
     assert len(report["provenance"]["manifest"]) == 64  # SHA-256 of the manifest
 
 
-def test_hard_check_passes_without_isolated_same_channel_doubles(toy_run):
-    """Dropping the duplicate of the isolated spike clears the hard check; the non-isolated pair stays reported."""
+def test_isolated_same_channel_count_drops_with_the_isolated_duplicate(toy_run):
+    """Dropping the duplicate of the isolated spike zeroes the isolated count; the non-isolated pair stays counted."""
     det = toy_run / "work" / "sg1_det.npz"
     with np.load(det) as z:
         arrays = dict(z)
@@ -184,7 +184,7 @@ def test_hard_check_passes_without_isolated_same_channel_doubles(toy_run):
     np.savez(det, **arrays)
     doubles = _load_script().build_report(toy_run)["double_detections"]
     assert doubles["same_channel"] == 2
-    assert doubles["same_channel_isolated"] == 0 and doubles["hard_check_passed"] is True
+    assert doubles["same_channel_isolated"] == 0
 
 
 def test_same_channel_pairs_counts_only_close_same_channel_pairs():

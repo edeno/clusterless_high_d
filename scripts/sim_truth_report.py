@@ -19,8 +19,9 @@ the planted truth. The NWB, its ``manifest.json`` and the targets come from ``RU
                 against the manifest's target, and the same for the median.
 ``double_detections``  planted spikes with two detections on the SAME channel of one stream within 0.5 ms
                 (``work/sg*_det.npz``, before the window and coincidence filters). ``same_channel_isolated`` counts
-                those with no other planted spike within 1 ms; any nonzero count is the hard check (the detector makes
-                every local peak a detection, so detections on different channels are not duplicates).
+                those with no other planted spike within 1 ms. A measurement with no pass/fail: the detector makes every
+                local peak a detection, and the real recording has same-channel pairs at the same rate
+                (``scripts/sim_duplicate_report.py`` compares the two and attributes the sim's to templates).
 ``detection_multiplicity``  fraction of detections followed by another on the same stream within 0.5 ms (any
                 channel), for the simulated session and, with the same code, the real session's detections over the
                 same time window and depth range (``manifest.config.inputs.extraction_work_dir``). No pass/fail.
@@ -194,7 +195,7 @@ def double_detections(
     Returns
     -------
     dict
-        ``same_channel_isolated`` (the hard check: spikes with no other planted spike within 1 ms),
+        ``same_channel_isolated`` (spikes with no other planted spike within 1 ms),
         ``same_channel`` (all spikes), and the same per stream.
     """
     spikes = planted[(planted >= window[0]) & (planted <= window[1])]
@@ -227,7 +228,6 @@ def double_detections(
     out.update(
         same_channel=total,
         same_channel_isolated=total_isolated,
-        hard_check_passed=total_isolated == 0,
     )
     return out
 

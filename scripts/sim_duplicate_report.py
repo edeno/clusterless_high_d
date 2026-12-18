@@ -3,7 +3,8 @@
 usage: python scripts/sim_duplicate_report.py RUN_DIR
 
 RUN_DIR is the simulated extraction folder that ``sim_truth_report.py`` has already run on. Adds
-``same_channel_duplicates`` to ``RUN_DIR/truth.json``:
+``same_channel_duplicates`` to ``RUN_DIR/truth.json``. Real same-channel pairs also include two different neurons
+firing within 0.5 ms, so the real rate is an upper bound on the detector's own doubles:
 
 ``rates``       for the simulated and the real session (same code, window and depth range as
                 ``detection_multiplicity``): detections kept, same-channel pairs (consecutive detections on one
@@ -249,6 +250,12 @@ def main() -> None:
 
     result: dict[str, Any] = {
         "definition": "same-channel pair = consecutive detections on one peak channel of one stream within 0.5 ms",
+        "note": (
+            "A measurement, not a check: the detector makes every local peak a detection and the real recording has "
+            "same-channel pairs. Real pairs also include two different neurons firing within 0.5 ms (the real "
+            "second-to-first amplitude ratio, above that of the sim, shows it), so the real rate is an upper bound "
+            "on the detector's own doubles."
+        ),
         "rates": {
             "simulated": rates(run_dir / "work", window, y_range),
             "real": rates(real_work, window, y_range),
