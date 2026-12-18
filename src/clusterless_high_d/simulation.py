@@ -146,6 +146,26 @@ class SimulatedSession:
     n_dropped: int
 
 
+def loop_bins(
+    position: NDArray, speed: NDArray, length_cm: float, run_speed: float = 4.0
+) -> tuple[NDArray, NDArray, NDArray]:
+    """Place bin, lap number and running flag of each time bin on a loop.
+
+    Returns
+    -------
+    position_bin : NDArray, shape (n_time,), int
+        ``GRID_CM`` bins around the loop.
+    lap : NDArray, shape (n_time,), int
+        Laps completed, a drop of more than a quarter loop starting the next.
+    running : NDArray, shape (n_time,), bool
+        ``speed > run_speed``.
+    """
+    n_bins = int(round(length_cm / GRID_CM))
+    position_bin = np.clip((position / GRID_CM).astype(int), 0, n_bins - 1)
+    lap = np.concatenate([[0], np.cumsum(np.diff(position) < -length_cm / 4)])
+    return position_bin, lap, speed > run_speed
+
+
 def _tuning_information(
     spike_bin: NDArray, position_bin: NDArray, lap: NDArray, running: NDArray, n_bins: int
 ) -> float:
@@ -202,9 +222,7 @@ def simulate_session(
     """
     n_time, n_bins = time.size, int(round(length_cm / GRID_CM))
     step = (time[-1] - time[0]) / (n_time - 1)
-    position_bin = np.clip((position / GRID_CM).astype(int), 0, n_bins - 1)
-    lap = np.concatenate([[0], np.cumsum(np.diff(position) < -length_cm / 4)])
-    running = speed > run_speed
+    position_bin, lap, running = loop_bins(position, speed, length_cm, run_speed)
     block = np.minimum(np.arange(n_time) * n_blocks // n_time, n_blocks - 1)
     gain = np.ones(n_time) if gain is None else gain
     occupancy = np.bincount(position_bin[running], minlength=n_bins) / running.sum()
