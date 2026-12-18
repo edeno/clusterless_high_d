@@ -62,7 +62,7 @@ def sample_of(path, spikes):
 
 
 def test_rate_and_information_match_targets(sim, targets, path):
-    trains, fields = sim
+    trains, fields = sim.spike_times, sim.fields
     time = path[0]
     _, running, occupancy = running_context(path)
     run_s = running.sum() * np.median(np.diff(time))
@@ -76,7 +76,7 @@ def test_rate_and_information_match_targets(sim, targets, path):
 
 
 def test_spikes_follow_the_field(sim, path):
-    trains, fields = sim
+    trains, fields = sim.spike_times, sim.fields
     bins, running, _ = running_context(path)
     visits = np.bincount(bins[running], minlength=fields.shape[1])
     for train, field in zip(trains, fields, strict=False):
@@ -89,24 +89,38 @@ def test_spikes_follow_the_field(sim, path):
 
 
 def test_spike_times_are_continuous(sim):
-    train = sim[0][0]
+    train = sim.spike_times[0]
     assert np.unique(np.round(train % 0.02, 6)).size > 100  # not tied to the 50 Hz samples
     assert np.unique(np.round(train % 0.001, 6)).size > 100  # nor to the 1 ms step
 
 
 def test_refractory_period(sim):
-    for train in sim[0]:
+    for train in sim.spike_times:
         assert np.all(np.diff(train) >= 0.002)
 
 
 def test_seeded(targets, path):
-    a, fa = simulate(targets[:3], path, seed=7)
-    b, fb = simulate(targets[:3], path, seed=7)
-    assert np.array_equal(fa, fb) and all(np.array_equal(x, y) for x, y in zip(a, b, strict=False))
+    a = simulate(targets[:3], path, seed=7)
+    b = simulate(targets[:3], path, seed=7)
+    assert np.array_equal(a.fields, b.fields)
+    assert all(np.array_equal(x, y) for x, y in zip(a.spike_times, b.spike_times, strict=False))
 
 
 def test_gain_scales_the_rate(targets, path):
-    base, _ = simulate(targets[:2], path)
-    half, _ = simulate(targets[:2], path, gain=np.full(path[0].size, 0.5))
+    base = simulate(targets[:2], path).spike_times
+    half = simulate(targets[:2], path, gain=np.full(path[0].size, 0.5)).spike_times
     for x, y in zip(base, half, strict=False):
         assert y.size / x.size == pytest.approx(0.5, rel=0.1)
+
+
+def test_achieved_information_is_recorded(sim, targets, path):
+    _, _, occupancy = running_context(path)
+    assert np.allclose(sim.running_occupancy, occupancy)
+    expected = [spatial_information(f, occupancy) for f in sim.fields]
+    assert np.allclose(sim.achieved_information_bits, expected)
+
+
+def test_unreachable_information_is_reported_not_raised(path):
+    target = UnitTarget(0, "sorted", 1200.0, 100.0, 10.0, 6.0)
+    result = simulate([target], path)
+    assert result.achieved_information_bits[0] < 0.95 * 6.0

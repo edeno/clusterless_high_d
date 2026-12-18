@@ -9,6 +9,8 @@ placed uniformly inside its step, so spike times are not tied to position sample
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 import numpy as np
 from numpy.typing import NDArray
 
@@ -18,6 +20,29 @@ from clusterless_high_d.simulation import GRID_CM, loop_bins, random_field, spat
 STEP_S = 0.001
 N_FIELD_DRAWS = 50
 INFORMATION_TOLERANCE = 0.05
+
+
+@dataclass(frozen=True)
+class PlaceFieldTrains:
+    """Simulated trains with the fields that made them.
+
+    Attributes
+    ----------
+    spike_times : list[NDArray], each shape (n_spikes,)
+        Seconds, within ``[position_time[0], position_time[-1] + dt)``.
+    fields : NDArray, shape (n_units, n_bins)
+        Rate in Hz per ``GRID_CM`` bin.
+    achieved_information_bits : NDArray, shape (n_units,)
+        Bits per spike of each field on ``running_occupancy``, as the target is defined;
+        below the target when no draw reached it.
+    running_occupancy : NDArray, shape (n_bins,)
+        Share of running time per position bin; sums to 1.
+    """
+
+    spike_times: list[NDArray[np.float64]]
+    fields: NDArray[np.float64]
+    achieved_information_bits: NDArray[np.float64]
+    running_occupancy: NDArray[np.float64]
 
 
 def draw_field(
@@ -64,14 +89,16 @@ def place_field_trains(
     gain: NDArray | None = None,
     refractory_s: float = 0.002,
     run_speed_cm_s: float = 4.0,
-) -> tuple[list[NDArray[np.float64]], NDArray[np.float64]]:
+) -> PlaceFieldTrains:
     """Spike times of units firing at their place fields along the animal's path.
 
     The field gives the rate at every position, running or not, as in
     ``simulation.simulate_session``; only its mean rate (the target ``rate_hz``) and
     information are defined on running time (speed > ``run_speed_cm_s``). The position at
     a time is that of the nearest sample, never interpolated, so a lap teleport stays a
-    jump. Refractory removal lowers the realised rate by about ``rate * refractory_s``.
+    jump. The running rate is preserved despite refractory removal: the process is drawn
+    faster to offset it, exactly for a constant rate and approximately for a time-varying
+    field when ``rate * refractory_s`` is not small.
 
     Parameters
     ----------
@@ -94,10 +121,8 @@ def place_field_trains(
 
     Returns
     -------
-    trains : list[NDArray], each shape (n_spikes,)
-        Spike times, seconds, within ``[position_time[0], position_time[-1] + dt)``.
-    fields : NDArray, shape (n_units, n_bins)
-        Rate in Hz per ``GRID_CM`` bin.
+    PlaceFieldTrains
+        Trains, fields, and the information each field achieved (see its attributes).
     """
     n_bins = int(round(length_cm / GRID_CM))
     position_bin, _, running = loop_bins(
@@ -123,4 +148,5 @@ def place_field_trains(
         steps = np.repeat(np.arange(n_steps), rng.poisson(drawn * STEP_S))
         times = start[steps] + rng.uniform(0, STEP_S, steps.size)
         trains.append(apply_refractory(np.sort(times), refractory_s))
-    return trains, fields
+    achieved = np.array([spatial_information(f, occupancy) for f in fields])
+    return PlaceFieldTrains(trains, fields, achieved, occupancy)
