@@ -1,6 +1,6 @@
 """Decode one fold of a simulated gio053 session from its planted truth, before any spike extraction.
 
-usage: JAX_PLATFORMS=cpu python scripts/decode_sim_truth.py RUN_DIR FOLD OUT.json
+usage: JAX_PLATFORMS=cpu python scripts/decode_sim_truth.py RUN_DIR FOLD OUT.json [--split-dataset NAME]
 
 Two decodes of the held-out contiguous fifth FOLD (0-4) of the session in RUN_DIR, written by
 ``scripts/mearec_generate_session.py``; they read the NWB ``units`` table and position, nothing extracted:
@@ -19,6 +19,12 @@ track graph from the real ``cache_thr60.npz`` beside it (the simulation writes n
 Both are scored in held-out running bins (> 4 cm/s, not missing) by the shortest distance around the loop
 (``comparison.loop.loop_distance``) and by decode_public's linear distance; chance is the decode against the
 animal half the scored bins later.
+
+``--split-dataset NAME`` takes the held-out bins from ``comparison.data.HeldOutSplit`` of the registry dataset NAME
+at FOLD (the split ``scripts/decode_loop.py`` scores), in place of the contiguous fifth above: the decode grid is
+that recording's (bin ``k`` centred at ``k * bin_seconds``, where the default grid's bin ``k`` starts there), the
+animal's position and speed per bin are its, and the scored bins are its held-out running bins. The sorted decode
+trains on running samples outside the held-out span and the tracking samples bracketing it, as without the option.
 """
 
 import argparse
@@ -38,7 +44,9 @@ import networkx as nx  # noqa: E402
 import non_local_detector as nld  # noqa: E402
 import numpy as np  # noqa: E402
 
+from clusterless_high_d.comparison.data import HeldOutSplit, load_recording  # noqa: E402
 from clusterless_high_d.comparison.loop import loop_distance, smooth  # noqa: E402
+from clusterless_high_d.comparison.metrics import env_coordinates  # noqa: E402
 from clusterless_high_d.comparison.provenance import run_provenance  # noqa: E402
 from clusterless_high_d.mearec_sim.oracle import oracle_log_likelihood  # noqa: E402
 from clusterless_high_d.mearec_sim.provenance import file_digest  # noqa: E402
@@ -102,6 +110,8 @@ def main() -> None:
     parser.add_argument("run_dir", type=Path)
     parser.add_argument("fold", type=int)
     parser.add_argument("out", type=Path)
+    parser.add_argument("--split-dataset")
+    parser.add_argument("--registry", default="configs/comparison_datasets.yaml")
     args = parser.parse_args()
     assert jax.default_backend() == "cpu", jax.default_backend()
 
@@ -114,6 +124,23 @@ def main() -> None:
     n_bins = int(np.floor((pt[-1] - pt[0]) * FS + 1e-9))
     edges = pt[0] + np.arange(n_bins + 1) / FS
     lo, hi = args.fold * n_bins // N_FOLDS, (args.fold + 1) * n_bins // N_FOLDS
+    recording = None
+    if args.split_dataset:
+        recording = load_recording(args.split_dataset, args.registry)
+        split = HeldOutSplit.from_recording(recording, args.fold, N_FOLDS)
+        held_bins = np.flatnonzero(split.is_held)
+        if not (
+            len(split.runs) == 1
+            and np.array_equal(held_bins, split.runs[0])
+            and np.isclose(recording.bin_seconds * FS, 1.0)
+            and np.isclose(recording.time[0], pt[0])
+        ):
+            raise ValueError(
+                f"{args.split_dataset} fold {args.fold} is not one run on this session's 2 ms grid"
+            )
+        half = recording.bin_seconds / 2
+        edges = np.r_[recording.time - half, recording.time[-1] + half]
+        lo, hi = int(held_bins[0]), int(held_bins[-1]) + 1
 
     units = [np.sort(s[(s >= edges[0]) & (s < edges[-1])]) for s in units]
     keep = [i for i, s in enumerate(units) if len(s) >= MIN_SPIKES]
@@ -198,12 +225,17 @@ def main() -> None:
     oracle_decoded = place[smoothed.reshape(len(centers), n_states, -1).sum(axis=1).argmax(axis=1)]
     oracle_s = time.perf_counter() - start
 
-    nearest = np.clip(
-        np.searchsorted(pt, centers), 1, len(pt) - 1
-    )  # nearest sample, not interpolated
-    nearest -= (centers - pt[nearest - 1]) < (pt[nearest] - centers)
-    animal = np.asarray(env_fit.decoding_position(xy[nearest])).reshape(len(centers), -1)[:, 0]
-    scored = ~missing & (speed[nearest] > RUN_CM_S)
+    if recording is None:
+        nearest = np.clip(
+            np.searchsorted(pt, centers), 1, len(pt) - 1
+        )  # nearest sample, not interpolated
+        nearest -= (centers - pt[nearest - 1]) < (pt[nearest] - centers)
+        animal = np.asarray(env_fit.decoding_position(xy[nearest])).reshape(len(centers), -1)[:, 0]
+        bin_speed = speed[nearest]
+    else:  # the recording's own nearest-sample position and speed, as decode_loop scores them
+        animal = env_coordinates(env_fit, recording.position[lo:hi])[:, 0]
+        bin_speed = recording.speed[lo:hi]
+    scored = ~missing & (bin_speed > RUN_CM_S)
     later = np.roll(animal[scored], scored.sum() // 2)
 
     def summarize(decoded, truth):
@@ -222,6 +254,8 @@ def main() -> None:
     row = {
         "run_dir": str(args.run_dir),
         "fold": args.fold,
+        "split_dataset": args.split_dataset,
+        "split_data_fingerprint": None if recording is None else recording.fingerprint(),
         "host": socket.gethostname(),
         "n_units": len(spikes),
         "n_units_in_table": len(units),
