@@ -2,7 +2,7 @@
 
 The MEArec tests need the generation env and the smoke library (``templates/smoke_v2``); see ``test_probe.py`` for
 the command. With MEAREC_GEN_ENV=1 a missing module or library fails instead of skipping. Sizes are small: 1-2 s
-recordings, and one 60 s recording for the place-field check.
+recordings, and one 60 s recording for the spike-position clock check.
 """
 
 import hashlib
@@ -303,19 +303,75 @@ def test_same_seeds_same_recording(two_runs):
     assert manifest["seeds"]["numpy_global"]["value"] == 5
 
 
-def test_planted_spikes_fall_in_their_field(mearec, tmp_path):
-    """Each tuned unit's written spikes, at the copied position, peak within one field width of its field's maximum.
+def _lag_log_likelihood(
+    t: np.ndarray,
+    position_cm: np.ndarray,
+    spike_times: list[np.ndarray],
+    fields: np.ndarray,
+    grid_cm: float,
+    length_cm: float,
+    max_lag: int,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Pooled Poisson log likelihood of spike trains under their fields with position read ``k`` samples later.
 
-    The spikes' peak is that of the rate map with counts and occupancy each smoothed by a 5 cm circular Gaussian.
-    Only fields of at least 0.3 bits count: in 60 s (3-4 laps) a weaker field's rate map has no reliable peak,
-    whereas a clock or unit mix-up moves the peaks of tuned units too.
+    L(k) = sum over spikes of log f_u(x[s + k]) - sum over samples j of sum_u f_u(x[j + k]) dt, where s is a
+    spike's nearest position sample (as the generator reads position) and both sums run over the spikes and
+    samples with ``max_lag <= j < n - max_lag``, so every shifted sample exists. Position sampling must be regular,
+    so a shift of k samples is a shift of k dt in time. Spikes truly at x(t) maximise L at k = 0; spikes written
+    late by d seconds maximise it at k = -d / dt.
+
+    Parameters
+    ----------
+    t : np.ndarray, shape (n_samples,)
+    position_cm : np.ndarray, shape (n_samples,)
+    spike_times : list of np.ndarray, one per unit, each shape (n_spikes,)
+    fields : np.ndarray, shape (n_units, n_bins)
+        Rate in Hz per ``grid_cm`` bin.
+    grid_cm, length_cm : float
+    max_lag : int
+        Lags -max_lag..max_lag samples are scored.
+
+    Returns
+    -------
+    lags : np.ndarray, shape (2 * max_lag + 1,), int
+    log_likelihood : np.ndarray, shape (2 * max_lag + 1,)
+    """
+    from clusterless_high_d.simulation import loop_bins
+
+    dt = np.median(np.diff(t))
+    np.testing.assert_allclose(np.diff(t), dt, rtol=1e-6)
+    position_bin = loop_bins(position_cm, np.zeros_like(position_cm), length_cm)[0]
+    n = len(t)
+    lags = np.arange(-max_lag, max_lag + 1)
+    with np.errstate(divide="ignore"):
+        log_fields = np.log(fields)
+    total_rate = fields.sum(axis=0)[position_bin]  # (n_samples,)
+    interior = np.arange(max_lag, n - max_lag)
+    log_likelihood = np.array([-total_rate[interior + k].sum() * dt for k in lags])
+    midpoints = (t[1:] + t[:-1]) / 2
+    for log_field, times in zip(log_fields, spike_times, strict=True):
+        sample = np.searchsorted(midpoints, times)
+        sample = sample[(sample >= max_lag) & (sample < n - max_lag)]
+        log_likelihood += log_field[position_bin[sample[None, :] + lags[:, None]]].sum(axis=1)
+    return lags, log_likelihood
+
+
+def test_spikes_and_position_share_one_clock(mearec, tmp_path):
+    """The written spikes are most likely under their fields at the written position with no time shift.
+
+    A window starting after 0 (session time 300-360 s, running 44% of the time) exercises re-timing both the
+    spikes and the copied position to start at 0. The field sets the rate at every position, running or not, so
+    the likelihood is scored over all time. Lags span +-2 s in steps of one 20 ms position sample. Spike-count
+    noise scatters the maximum of a correctly timed 60 s session over a few samples (simulated under the null:
+    SD 1.4 samples, at most 4 in 100 draws), so it must lie within 5 samples (0.1 s) of 0. The same scan with
+    every spike written 0.2 s late must fail that bound and find -0.2 s, so the test sees offsets far below the
+    seconds a place-field width hides.
     """
     from clusterless_high_d.mearec_sim.generate import generate_session
-    from clusterless_high_d.simulation import circular_kernel
 
-    nwb = generate_session(_config(tmp_path, window_s=(0.0, 60.0), y_range_um=(1000.0, 1640.0)))
+    window = (300.0, 360.0)
+    nwb = generate_session(_config(tmp_path, window_s=window, y_range_um=(1000.0, 1640.0)))
     fields = np.load(tmp_path / "fields.npz")
-    grid_cm, length_cm = float(fields["grid_cm"]), float(fields["length_cm"])
     with h5py.File(nwb, "r") as f:
         series = f[POSITION]
         t = series["timestamps"][:]
@@ -323,26 +379,31 @@ def test_planted_spikes_fall_in_their_field(mearec, tmp_path):
         ids = f["units/id"][:]
         times, index = f["units/spike_times"][:], f["units/spike_times_index"][:]
     np.testing.assert_array_equal(ids, fields["unit_id"])
-    n_bins = int(round(length_cm / grid_cm))
-    edges = np.arange(n_bins + 1) * grid_cm
-    smooth = circular_kernel(n_bins, 5.0 / grid_cm)
+    real = np.load(DATA / "position.npz")
+    first = np.flatnonzero(real["time"] >= window[0])[0]
+    # the window's own position samples, re-timed so the window starts at 0
+    np.testing.assert_allclose(
+        t, real["time"][first : first + len(t)] - window[0], rtol=0, atol=1e-9
+    )
+    np.testing.assert_array_equal(position, real["xy"][first : first + len(t), 0])
+    trains = np.split(times, index[:-1])
     dt = np.median(np.diff(t))
-    occupancy = smooth @ (np.histogram(position, edges)[0] * dt)
-    passed, eligible = 0, 0
-    for i, start in enumerate(np.r_[0, index[:-1]]):
-        spikes = times[start : index[i]]
-        field = fields["fields"][i]
-        if len(spikes) < 30 or fields["achieved_information_bits"][i] < 0.3:
-            continue
-        eligible += 1
-        nearest = np.clip(np.searchsorted(t, spikes - dt / 2), 0, len(t) - 1)
-        rate = (smooth @ np.histogram(position[nearest], edges)[0]) / occupancy
-        above = field >= (field.max() + field.min()) / 2
-        width = np.roll(above, -np.argmax(field))  # walk out from the maximum both ways
-        width_cm = (np.argmin(width) + np.argmin(width[::-1])) * grid_cm
-        distance = abs(int(np.argmax(rate)) - int(np.argmax(field))) * grid_cm
-        if min(distance, length_cm - distance) <= width_cm:
-            passed += 1
-    print(f"{passed} of {eligible} units peak within one field width")
-    assert eligible >= 5
-    assert passed >= 0.8 * eligible
+    max_lag = int(round(2.0 / dt))
+    scan = {
+        "fields": fields["fields"],
+        "grid_cm": float(fields["grid_cm"]),
+        "length_cm": float(fields["length_cm"]),
+        "max_lag": max_lag,
+    }
+
+    lags, log_likelihood = _lag_log_likelihood(t, position, trains, **scan)
+    best = lags[np.argmax(log_likelihood)]
+    late, late_log_likelihood = _lag_log_likelihood(t, position, [s + 0.2 for s in trains], **scan)
+    best_late = late[np.argmax(late_log_likelihood)]
+    print(
+        f"{len(times)} spikes; best lag {best * dt:+.2f} s; spikes written 0.2 s late: {best_late * dt:+.2f} s"
+    )
+    tolerance = 5  # samples
+    assert abs(best) <= tolerance
+    assert abs(best_late) > tolerance  # the bound catches a 0.2 s offset...
+    assert abs(best_late - round(-0.2 / dt)) <= tolerance  # ...and the scan finds it, with its sign
