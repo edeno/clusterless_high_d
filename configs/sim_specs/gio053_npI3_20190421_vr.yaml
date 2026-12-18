@@ -1,0 +1,55 @@
+# Template for the extraction spec of a MEArec simulation of gio053 (clusterless_high_d.mearec_sim.nwb.write_sim_spec).
+# Copied from lowocc/benchmark/public/extract/specs/gio053_npI3_20190421_vr.yaml (comments below are the real
+# session's). write_sim_spec fills session, nwb_file_name, recording.raw_nwb and position.nwb with the simulated file,
+# sets window to the simulated file's position span and recording.streams.depth_range_um to the simulated depth range.
+# time_offset_s is 0: the simulated voltage, position and spike times share one clock starting at 0. Every other key
+# is the real spec's (tests/mearec_sim/test_nwb.py checks this).
+# DANDI 000053 (Giocomo lab; Mallory et al. 2021), mouse npI3, session 2019-04-21: medial entorhinal cortex (the file
+# labels every contact "unknown"), head-fixed, 400 cm virtual linear track (teleport from 400 to 0 cm at each lap end).
+# Neuropixels 1.0, one shank, 384 contacts in hardware order. Geometry from probeinterface's NP1.0 rule (staggered
+# columns: x 16/48 um on even rows, 0/32 um on odd rows; 20 um rows): the file's rel_x (two columns 16 um apart) gives a non-monotone amplitude
+# falloff with distance, the rule a monotone one (np1_geometry_check.py). Preprocessing as the Allen/AIND pipeline:
+# band-pass, ADC phase shift (sample delays between neighbouring rows match SpikeInterface's 12-ADC / 13-cycle rule
+# with slope -1.04 and -1.08 before the shift, -0.04 and -0.08 after, on two 10 s windows; np1_preproc_checks.py), then
+# a median over the in-brain contacts only. drop_channels: 191 is "dead" in SpikeInterface's detect_bad_channels on
+# all five 10 s windows checked (raw 100, 400, 516, 700, 4,016 s); 289 was flagged only at 4,016 s, outside this window.
+# Streams: 10 depth blocks of 320 um (32 contacts each) over rel_y 0-3,200 um. Contacts above 3,200 um are left out: in
+# two 30 s checks their noise SD was 6 uV (13-20 uV below) and they had 1-6 detections/s at 60 uV (30-1,400/s per block
+# below), i.e. outside the brain; detect_bad_channels labels "out" from 3,220-3,360 um up.
+# Clock: raw time = spike/position time + 15.7655 s (measured by correlating threshold crossings with the sorted spike
+# train at 500, 5,000 and 7,700 s; every unit then has a spike-triggered trough).
+# Window: session time 0-727.1 s, the first of the five stretches the file has position for (0-727.1, 1,931-2,635,
+# 3,729-4,462, 5,960-6,997, 7,442-7,794 s; spikes continue through the gaps, which hold the reduced-contrast and
+# gain-change trials). All of it is at visual contrast 100 and running gain 1 (trials 0-18). The pipeline needs one
+# contiguous position window. Expected ~3.4 M detections at 60 uV (4,600/s whole probe at 1,000-1,030 s).
+session: SET_BY_write_sim_spec
+nwb_file_name: SET_BY_write_sim_spec
+epoch_interval: virtual linear track, contrast 100 (trials 0-18)
+window: [0.0, 727.1]
+drop_channels: [191]
+# Coincidence filter: probe-wide events only (user decision 2026-12-15): > 75% of the 10 blocks, i.e. 8 or more.
+# The lab rule (> 33%, 4 blocks) removed 9.6% here against 3.5-4.0% when each block is shifted by 2-20 ms; blocks
+# two or more apart show no coincidence peak at zero lag, and the removed spikes of sorted units are normal spikes
+# (extract README, Checks). 70 clusters (730 detections) reach 8+ blocks, against 7 under the shifts.
+coincidence_fraction: 0.75
+recording:
+  raw_nwb: SET_BY_write_sim_spec
+  streams:
+    depth_block_um: 320
+    depth_range_um: [0, 3200]
+  bandpass_hz: [300, 6000]
+  phase_shift: neuropixels_1.0
+  geometry: neuropixels_1.0
+  reference: streams_median
+  time_offset_s: 0
+  area: MEC (file label unknown)
+position:
+  nwb: SET_BY_write_sim_spec
+  series: processing/behavior/Position/position
+  teleport_cm: 20
+  max_speed: 120
+  track_graph:
+    node_positions: [[0.0, 0.0], [400.0, 0.0]]
+    edges: [[0, 1]]
+    linear_edge_order: [[0, 1]]
+    linear_edge_spacing: 0.0
