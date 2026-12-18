@@ -2,6 +2,7 @@
 
 import importlib.util
 import json
+import sys
 from pathlib import Path
 
 import h5py
@@ -19,6 +20,7 @@ def _write_det(path, detections, locations, **extra):
         path,
         time=times,
         peak_channel=np.array([c for _, c in detections]),
+        peak_amp=np.full(len(detections), -100.0),
         all_channel_ids=np.arange(100, 100 + len(locations)),
         all_channel_locations=np.array(locations, float),
         **extra,
@@ -180,20 +182,32 @@ def test_isolated_same_channel_count_drops_with_the_isolated_duplicate(toy_run):
     with np.load(det) as z:
         arrays = dict(z)
     keep = arrays["time"] != 4.0002
-    arrays["time"], arrays["peak_channel"] = arrays["time"][keep], arrays["peak_channel"][keep]
+    for name in ("time", "peak_channel", "peak_amp"):
+        arrays[name] = arrays[name][keep]
     np.savez(det, **arrays)
     doubles = _load_script().build_report(toy_run)["double_detections"]
     assert doubles["same_channel"] == 2
     assert doubles["same_channel_isolated"] == 0
 
 
+def _load_duplicate_script():
+    sys.path.insert(
+        0, str(SCRIPT.parent)
+    )  # the script imports sim_truth_report from its own directory
+    try:
+        spec = importlib.util.spec_from_file_location(
+            "sim_duplicate_report", SCRIPT.with_name("sim_duplicate_report.py")
+        )
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+    finally:
+        sys.path.pop(0)
+    return module
+
+
 def test_same_channel_pairs_counts_only_close_same_channel_pairs():
     """A same-channel pair within 0.5 ms is counted with its gap and amplitude ratio; other pairs are not."""
-    spec = importlib.util.spec_from_file_location(
-        "sim_duplicate_report", SCRIPT.with_name("sim_duplicate_report.py")
-    )
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    module = _load_duplicate_script()
     time = np.array([1.0, 1.0003, 2.0, 2.0002, 3.0, 3.0007])
     channel = np.array([5, 5, 5, 6, 7, 7])  # 2.0002 is on another channel; 3.0007 is 0.7 ms later
     amp = np.array([-100.0, -50.0, -80.0, -90.0, -70.0, -70.0])
@@ -201,3 +215,59 @@ def test_same_channel_pairs_counts_only_close_same_channel_pairs():
     assert (first.tolist(), second.tolist()) == ([0], [1])
     np.testing.assert_allclose(gap_ms, [0.3], atol=1e-6)
     np.testing.assert_allclose(ratio, [0.5])
+
+
+def test_rates_excludes_detections_outside_the_window_and_depth_range(tmp_path):
+    """Pairs per 1,000 detections count only detections in the window whose peak channel is in the range."""
+    detections = [
+        (1.0, 0, -100.0), (1.00025, 0, -50.0),  # same-channel pair, gap 0.25 ms, ratio 0.5: counted
+        (2.0, 0, -80.0), (2.0002, 1, -90.0),  # two channels: not a same-channel pair
+        (3.0, 2, -70.0), (3.0002, 2, -70.0),  # channel 2 is at y = 3000 um: out of range
+        (-1.0, 0, -60.0), (-0.9998, 0, -60.0),  # before the window
+        (4.0, 1, -90.0), (4.00035, 1, -45.0),  # pair, gap 0.35 ms, ratio 0.5: counted
+    ]  # fmt: skip
+    t, c, a = (np.array(x) for x in zip(*detections, strict=True))
+    np.savez(
+        tmp_path / "sg1_det.npz",
+        time=t,
+        peak_channel=c,
+        peak_amp=a,
+        all_channel_ids=np.array([100, 101, 102]),
+        all_channel_locations=np.array([[0, 1000], [0, 1020], [0, 3000]], float),
+    )
+    result = _load_duplicate_script().rates(tmp_path, (0.0, 6.0), (1000.0, 1640.0))
+    assert result["n_detections"] == 6  # 1.0, 1.00025, 2.0, 2.0002, 4.0, 4.00035
+    assert result["pairs"] == 2
+    assert result["pairs_per_1000_detections"] == pytest.approx(1000 * 2 / 6)
+    assert result["gap_hist_ms"] == {
+        "0.0-0.1": 0,
+        "0.1-0.2": 0,
+        "0.2-0.3": 1,
+        "0.3-0.4": 1,
+        "0.4-0.5": 0,
+    }
+    assert result["median_second_to_first_amplitude"] == pytest.approx(0.5)
+
+
+def test_attribute_matches_the_isolated_same_channel_count(toy_run):
+    """The attribution's isolated duplicates equal double_detections' count, and are grouped by template."""
+    module = _load_duplicate_script()
+    ids = np.array([7, 9])
+    planted = np.concatenate([UNIT_SPIKES[i] for i in ids])
+    unit_of_spike = np.concatenate([np.full(len(UNIT_SPIKES[i]), i) for i in ids])
+    result = module.attribute(toy_run, planted, unit_of_spike, (0.0, 6.0), {7: 25, 9: 3})
+    counted = _load_script().build_report(toy_run)["double_detections"]["same_channel_isolated"]
+    assert result["isolated_duplicates"] == counted == 1
+    assert (
+        result["isolated_planted_spikes"] == 4
+    )  # 1.0, 3.0, 4.0, 5.0; 2.0 and 2.0004 are within 1 ms
+    top = {r["template_index"]: r for r in result["top_templates"]}
+    assert (top[25]["duplicates"], top[25]["isolated_spikes"], top[25]["n_units"]) == (1, 3, 1)
+    assert (top[3]["duplicates"], top[3]["isolated_spikes"]) == (0, 1)
+    assert top[25]["share_of_duplicates"] == 1.0
+    assert result["top_units"][0] == {
+        "unit_id": 7,
+        "duplicates": 1,
+        "isolated_spikes": 3,
+        "per_spike": 1 / 3,
+    }

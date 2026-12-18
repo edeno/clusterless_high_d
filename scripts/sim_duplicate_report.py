@@ -28,9 +28,13 @@ import h5py
 import numpy as np
 import yaml
 from scipy.signal import butter, sosfiltfilt
+from sim_truth_report import (
+    TOL_S,
+    isolated_in_window,
+    load_stream,
+    same_channel_duplicates,
+)
 
-TOL_S = 0.5e-3
-ISOLATION_S = 1e-3
 GAP_EDGES_MS = np.arange(0.0, 0.6, 0.1)
 
 
@@ -63,15 +67,6 @@ def same_channel_pairs(
     )
 
 
-def _stream_arrays(path: Path, window: tuple[float, float], y_range: tuple[float, float]):
-    with np.load(path) as z:
-        t = z["time"]
-        pc = z["peak_channel"]
-        y = z["all_channel_locations"][pc, 1]
-        keep = (t >= window[0]) & (t <= window[1]) & (y >= y_range[0]) & (y < y_range[1])
-        return t[keep], z["all_channel_ids"][pc][keep], z["peak_amp"][keep]
-
-
 def rates(
     work_dir: Path, window: tuple[float, float], y_range: tuple[float, float]
 ) -> dict[str, Any]:
@@ -80,7 +75,7 @@ def rates(
     gaps, ratios = [], []
     per_stream = {}
     for path in sorted(Path(work_dir).glob("sg*_det.npz")):
-        t, c, a = _stream_arrays(path, window, y_range)
+        t, c, a = load_stream(path, window, y_range)
         if len(t) == 0:
             continue
         _, _, gap, ratio = same_channel_pairs(t, c, a)
@@ -114,29 +109,18 @@ def attribute(
     planted: np.ndarray,
     planted_unit: np.ndarray,
     window: tuple[float, float],
-    y_range: tuple[float, float],
     template_of_unit: dict[int, int],
 ) -> dict[str, Any]:
     """Isolated planted spikes with a same-channel pair within 0.5 ms, by unit and by template."""
     order = np.argsort(planted)
     planted, planted_unit = planted[order], planted_unit[order]
-    inside = (planted >= window[0]) & (planted <= window[1])
-    n_near = np.searchsorted(planted, planted + ISOLATION_S, "right") - np.searchsorted(
-        planted, planted - ISOLATION_S, "left"
-    )
-    isolated = inside & (n_near == 1)
-    spikes = np.flatnonzero(isolated)
+    inside, isolated = isolated_in_window(planted, window)
+    spikes = np.flatnonzero(inside)
     dup = np.zeros(len(planted), bool)
     for path in sorted((run_dir / "work").glob("sg*_det.npz")):
-        t, c, a = _stream_arrays(path, (-np.inf, np.inf), (-np.inf, np.inf))
-        order_t = np.argsort(t, kind="stable")
-        t, c = t[order_t], c[order_t]
-        lo = np.searchsorted(t, planted[spikes] - TOL_S, "left")
-        hi = np.searchsorted(t, planted[spikes] + TOL_S, "right")
-        for k in np.flatnonzero(hi - lo >= 2):
-            ch = c[lo[k] : hi[k]]
-            if len(np.unique(ch)) < len(ch):
-                dup[spikes[k]] = True
+        t, c, _ = load_stream(path)
+        dup[spikes] |= same_channel_duplicates(t, c, planted[spikes])[0]
+    dup &= isolated
     units = np.unique(planted_unit)
     by_unit = {
         int(u): (
@@ -260,7 +244,7 @@ def main() -> None:
             "simulated": rates(run_dir / "work", window, y_range),
             "real": rates(real_work, window, y_range),
         },
-        "attribution": attribute(run_dir, flat, unit_of_spike, window, y_range, template_of_unit),
+        "attribution": attribute(run_dir, flat, unit_of_spike, window, template_of_unit),
     }
     derived = Path(manifest["outputs"]["derived_templates"])
     with h5py.File(derived, "r") as f:

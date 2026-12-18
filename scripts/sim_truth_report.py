@@ -172,6 +172,82 @@ def noise_check(work_dir: Path, target_per_channel: dict[str, float]) -> dict[st
     }
 
 
+ALL_TIME = (-np.inf, np.inf)
+ANY_DEPTH = (-np.inf, np.inf)
+
+
+def load_stream(
+    path: Path, window: tuple[float, float] = ALL_TIME, y_range_um: tuple[float, float] = ANY_DEPTH
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Detections of one ``work/sg*_det.npz`` in ``[window]`` whose peak channel has y in ``[y_range_um)``.
+
+    Returns
+    -------
+    time, channel, amp : ndarray, shape (n_kept,)
+        Detection times (s, in file order), hardware channel id of the peak channel, and peak amplitude (uV).
+    """
+    with np.load(path) as z:
+        t = z["time"]
+        peak = z["peak_channel"]  # index into all_channel_ids / all_channel_locations
+        y = z["all_channel_locations"][peak, 1]
+        keep = (t >= window[0]) & (t <= window[1]) & (y >= y_range_um[0]) & (y < y_range_um[1])
+        return t[keep], z["all_channel_ids"][peak][keep], z["peak_amp"][keep]
+
+
+def isolated_in_window(
+    planted: np.ndarray, window: tuple[float, float]
+) -> tuple[np.ndarray, np.ndarray]:
+    """Which planted spikes are inside the window, and which of those have no other planted spike within 1 ms.
+
+    Parameters
+    ----------
+    planted : ndarray, shape (n_spikes,)
+        Sorted planted spike times (s), all units pooled.
+
+    Returns
+    -------
+    inside, isolated : ndarray of bool, shape (n_spikes,)
+        ``isolated`` implies ``inside``; neighbours are counted over all of ``planted``, window or not.
+    """
+    inside = (planted >= window[0]) & (planted <= window[1])
+    neighbours = _count_within(planted, planted, -ISOLATION_S, ISOLATION_S) - 1
+    return inside, inside & (neighbours == 0)
+
+
+def same_channel_duplicates(
+    times: np.ndarray, channel: np.ndarray, spikes: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
+    """Which spikes have two detections on one channel within 0.5 ms, and how many detections are near each.
+
+    Parameters
+    ----------
+    times, channel : ndarray, shape (n_detections,)
+        Detection times (s) and peak-channel ids of one stream.
+    spikes : ndarray, shape (n_spikes,)
+        Planted spike times (s).
+
+    Returns
+    -------
+    duplicated : ndarray of bool, shape (n_spikes,)
+    n_near : ndarray of int, shape (n_spikes,)
+        Detections within 0.5 ms of each spike, on any channel.
+    """
+    order = np.argsort(times, kind="stable")
+    times, channel = times[order], channel[order]
+    lo = np.searchsorted(times, spikes - TOL_S, side="left")
+    hi = np.searchsorted(times, spikes + TOL_S, side="right")
+    n = hi - lo
+    multi = np.flatnonzero(n >= 2)
+    spike_of = np.repeat(multi, n[multi])  # one row per (spike, detection within tolerance)
+    det_of = np.concatenate([np.arange(lo[k], hi[k]) for k in multi]) if len(multi) else multi
+    keys, counts = np.unique(
+        np.column_stack([spike_of, channel[det_of]]), axis=0, return_counts=True
+    )
+    duplicated = np.zeros(len(spikes), bool)
+    duplicated[keys[counts >= 2][:, 0]] = True
+    return duplicated, n
+
+
 def double_detections(
     streams: dict[int, tuple[np.ndarray, np.ndarray]],
     planted: np.ndarray,
@@ -198,33 +274,20 @@ def double_detections(
         ``same_channel_isolated`` (spikes with no other planted spike within 1 ms),
         ``same_channel`` (all spikes), and the same per stream.
     """
-    spikes = planted[(planted >= window[0]) & (planted <= window[1])]
-    neighbours = _count_within(planted, spikes, -ISOLATION_S, ISOLATION_S) - 1  # others within 1 ms
-    isolated = neighbours == 0
+    inside, isolated_all = isolated_in_window(planted, window)
+    spikes, isolated = planted[inside], isolated_all[inside]
     out: dict[str, Any] = {"n_planted_spikes": int(len(spikes)), "per_stream": {}}
     total = total_isolated = 0
     for sg, (times, channel) in streams.items():
-        order = np.argsort(times, kind="stable")
-        times, channel = times[order], channel[order]
-        lo = np.searchsorted(times, spikes - TOL_S, side="left")
-        hi = np.searchsorted(times, spikes + TOL_S, side="right")
-        n = hi - lo
-        multi = np.flatnonzero(n >= 2)
-        spike_of = np.repeat(multi, n[multi])  # one row per (spike, detection within tolerance)
-        det_of = np.concatenate([np.arange(lo[k], hi[k]) for k in multi]) if len(multi) else multi
-        keys, counts = np.unique(
-            np.column_stack([spike_of, channel[det_of]]), axis=0, return_counts=True
-        )
-        pairs = keys[counts >= 2]
-        dup_spikes = np.unique(pairs[:, 0]) if len(pairs) else np.array([], int)
+        dup, n = same_channel_duplicates(times, channel, spikes)
         out["per_stream"][str(sg)] = {
-            "same_channel": int(len(dup_spikes)),
-            "same_channel_isolated": int(isolated[dup_spikes].sum()),
+            "same_channel": int(dup.sum()),
+            "same_channel_isolated": int((dup & isolated).sum()),
             "any_channel_twice_or_more": int((n >= 2).sum()),
             "max_detections_within_tol": int(n.max()) if len(n) else 0,
         }
-        total += len(dup_spikes)
-        total_isolated += int(isolated[dup_spikes].sum())
+        total += int(dup.sum())
+        total_isolated += int((dup & isolated).sum())
     out.update(
         same_channel=total,
         same_channel_isolated=total_isolated,
@@ -254,11 +317,7 @@ def detection_multiplicity(
     }
     n_all = n_followed = 0
     for path in sorted(Path(work_dir).glob("sg*_det.npz")):
-        with np.load(path) as z:
-            t = z["time"]
-            y = z["all_channel_locations"][z["peak_channel"], 1]
-        keep = (t >= window[0]) & (t <= window[1]) & (y >= y_range_um[0]) & (y < y_range_um[1])
-        t = np.sort(t[keep])
+        t = np.sort(load_stream(path, window, y_range_um)[0])
         if len(t) < 2:
             continue
         followed = int(np.sum(np.diff(t) <= TOL_S))
@@ -337,11 +396,8 @@ def build_report(run_dir: Path) -> dict[str, Any]:
 
     det = {}
     for path in sorted((run_dir / "work").glob("sg*_det.npz")):
-        with np.load(path) as z:
-            det[int(path.stem[2:].split("_")[0])] = (
-                z["time"],
-                z["all_channel_ids"][z["peak_channel"]],
-            )
+        time, channel, _ = load_stream(path)
+        det[int(path.stem[2:].split("_")[0])] = (time, channel)
     y_range = tuple(manifest["config"]["y_range_um"])
     real_work = Path(manifest["config"]["inputs"]["extraction_work_dir"])
     with np.load(run_dir / "cache_thr60.npz") as z:
