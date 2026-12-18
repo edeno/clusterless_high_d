@@ -1,0 +1,35 @@
+# Phase A: the basic version of the gio053 MEArec simulation (clusterless_high_d.mearec_sim.generate; schema in its
+# docstring). L0 only: copies of the real sorted units whose peak contact lies in rel_y 1,000-1,640 um (two 320 um
+# blocks), independent place-field Poisson trains on the first 180 s of the recorded path, uncorrelated noise
+# calibrated to the real preprocessed traces of those depths, the smoke template library (13 BBP models x 2).
+# Run: scripts/mearec_generate_session.py configs/sim/phaseA.yaml (generation env).
+session: gio053_sim_phaseA_L0
+layer: L0
+window_s: [0.0, 180.0]
+y_range_um: [1000.0, 1640.0]
+population: sorted
+template_library: /cumulus/edeno/lowocc/benchmark/public/sim_mearec/templates/smoke_v2/templates.h5
+inputs:
+  real_nwb: /cumulus/edeno/lowocc/benchmark/public/dandi_000053/sub-npI3/sub-npI3_ses-20190421_behavior+ecephys.nwb
+  unit_match: /cumulus/edeno/lowocc/benchmark/public/data/gio053_npI3_20190421_vr/unit_match_by_channel.json
+  position: /cumulus/edeno/lowocc/benchmark/public/data/gio053_npI3_20190421_vr/position.npz
+  preproc_dir: /cumulus/edeno/lowocc/benchmark/public/data/gio053_npI3_20190421_vr/preproc
+seeds:
+  templates: 11
+  spiketrains: 12
+  convolution: 13
+  noise: 14
+  ours: 15
+noise:
+  mode: uncorrelated
+  level_uv: null  # calibrated: median MAD SD of the real preprocessed traces at 1,000-1,640 um
+  target_window_s: [100.0, 130.0]  # session clock, inside the 0-727.1 s position window
+  gain_seconds: 10.0
+mearec:
+  fs: 30000.0
+  chunk_duration_s: 10.0
+  n_jobs: 0
+output:
+  folder: /cumulus/edeno/lowocc/benchmark/public/sim_mearec/phaseA
+  large_folder: /cumulus/edeno/lowocc/benchmark/public/sim_mearec/phaseA
+  min_write_mb_s: 50.0  # measured and recorded; a slower /cumulus stops the run (run on virga5/6, not breeze)
