@@ -17,10 +17,13 @@ the planted truth. The NWB, its ``manifest.json`` and the targets come from ``RU
                 (spike-triggered average on the preprocessed voltage).
 ``noise``       per kept channel, SD of the preprocessed voltage (``sqrt(diag(cov_ch60))`` of ``work/sg*_det.npz``)
                 against the manifest's target, and the same for the median.
-``double_detections``  planted spikes with two or more detections on one stream within 0.5 ms (``work/sg*_det.npz``,
-                before the window and coincidence filters). ``isolated`` counts those with no other planted spike
-                within 1 ms; that count is the hard check (a second spike that close can legitimately give a second
-                detection).
+``double_detections``  planted spikes with two detections on the SAME channel of one stream within 0.5 ms
+                (``work/sg*_det.npz``, before the window and coincidence filters). ``same_channel_isolated`` counts
+                those with no other planted spike within 1 ms; any nonzero count is the hard check (the detector makes
+                every local peak a detection, so detections on different channels are not duplicates).
+``detection_multiplicity``  fraction of detections followed by another on the same stream within 0.5 ms (any
+                channel), for the simulated session and, with the same code, the real session's detections over the
+                same time window and depth range (``manifest.config.inputs.extraction_work_dir``). No pass/fail.
 ``clip_overlap``  of the 60 uV clips (``cache_thr60.npz``, samples ``s - 14 .. s + 13`` as ``extract_shank.py``
                 cuts them), the fraction holding a planted spike other than the one the detection is of, and
                 the fraction holding another detection on the same stream.
@@ -169,35 +172,103 @@ def noise_check(work_dir: Path, target_per_channel: dict[str, float]) -> dict[st
 
 
 def double_detections(
-    streams: dict[int, np.ndarray], planted: np.ndarray, window: tuple[float, float]
+    streams: dict[int, tuple[np.ndarray, np.ndarray]],
+    planted: np.ndarray,
+    window: tuple[float, float],
 ) -> dict[str, Any]:
-    """Planted spikes detected twice or more on one stream within 0.5 ms.
+    """Planted spikes with two detections on the same channel of one stream within 0.5 ms.
+
+    The extraction makes every local peak its own detection, so one planted spike legitimately gives detections
+    on several channels of a stream (see :func:`detection_multiplicity`); two on one channel is a duplicate.
 
     Parameters
     ----------
     streams : dict
-        Sort group to sorted detection times (s), ``(n_detections,)``, before the coincidence filter.
+        Sort group to ``(time, channel)``: sorted detection times (s), ``(n_detections,)``, and the hardware
+        channel id of each detection's peak channel, ``(n_detections,)``; before the coincidence filter.
     planted : ndarray, shape (n_spikes,)
         Sorted planted spike times (s), all units pooled.
     window : (float, float)
         The position window (s); planted spikes outside it are not counted.
+
+    Returns
+    -------
+    dict
+        ``same_channel_isolated`` (the hard check: spikes with no other planted spike within 1 ms),
+        ``same_channel`` (all spikes), and the same per stream.
     """
     spikes = planted[(planted >= window[0]) & (planted <= window[1])]
     neighbours = _count_within(planted, spikes, -ISOLATION_S, ISOLATION_S) - 1  # others within 1 ms
     isolated = neighbours == 0
     out: dict[str, Any] = {"n_planted_spikes": int(len(spikes)), "per_stream": {}}
     total = total_isolated = 0
-    for sg, det in streams.items():
-        n = _count_within(np.sort(det), spikes, -TOL_S, TOL_S)
-        twice = n >= 2
+    for sg, (times, channel) in streams.items():
+        order = np.argsort(times, kind="stable")
+        times, channel = times[order], channel[order]
+        lo = np.searchsorted(times, spikes - TOL_S, side="left")
+        hi = np.searchsorted(times, spikes + TOL_S, side="right")
+        n = hi - lo
+        multi = np.flatnonzero(n >= 2)
+        spike_of = np.repeat(multi, n[multi])  # one row per (spike, detection within tolerance)
+        det_of = np.concatenate([np.arange(lo[k], hi[k]) for k in multi]) if len(multi) else multi
+        keys, counts = np.unique(
+            np.column_stack([spike_of, channel[det_of]]), axis=0, return_counts=True
+        )
+        pairs = keys[counts >= 2]
+        dup_spikes = np.unique(pairs[:, 0]) if len(pairs) else np.array([], int)
         out["per_stream"][str(sg)] = {
-            "twice_or_more": int(twice.sum()),
-            "isolated_twice_or_more": int((twice & isolated).sum()),
+            "same_channel": int(len(dup_spikes)),
+            "same_channel_isolated": int(isolated[dup_spikes].sum()),
+            "any_channel_twice_or_more": int((n >= 2).sum()),
             "max_detections_within_tol": int(n.max()) if len(n) else 0,
         }
-        total += int(twice.sum())
-        total_isolated += int((twice & isolated).sum())
-    out.update(twice_or_more=total, isolated=total_isolated, hard_check_passed=total_isolated == 0)
+        total += len(dup_spikes)
+        total_isolated += int(isolated[dup_spikes].sum())
+    out.update(
+        same_channel=total,
+        same_channel_isolated=total_isolated,
+        hard_check_passed=total_isolated == 0,
+    )
+    return out
+
+
+def detection_multiplicity(
+    work_dir: Path, window: tuple[float, float], y_range_um: tuple[float, float]
+) -> dict[str, Any]:
+    """Fraction of detections followed by another on the same stream within 0.5 ms.
+
+    Reads every ``sg*_det.npz`` of ``work_dir``; keeps detections in ``[window]`` whose peak channel has y in
+    ``[y_range_um)`` and counts, among those, the ones whose next detection on the stream is within 0.5 ms
+    (any channel). The same code runs on the simulated and the real session, so the streams' boundaries are each
+    session's own (the real session's 320 um blocks do not align with the simulated depth range).
+
+    Returns
+    -------
+    dict
+        ``per_stream`` (n detections kept, fraction followed) and the pooled ``fraction_followed``.
+    """
+    out: dict[str, Any] = {
+        "window_s": list(window),
+        "y_range_um": list(y_range_um),
+        "per_stream": {},
+    }
+    n_all = n_followed = 0
+    for path in sorted(Path(work_dir).glob("sg*_det.npz")):
+        with np.load(path) as z:
+            t = z["time"]
+            y = z["all_channel_locations"][z["peak_channel"], 1]
+        keep = (t >= window[0]) & (t <= window[1]) & (y >= y_range_um[0]) & (y < y_range_um[1])
+        t = np.sort(t[keep])
+        if len(t) < 2:
+            continue
+        followed = int(np.sum(np.diff(t) <= TOL_S))
+        out["per_stream"][path.stem.split("_")[0]] = {
+            "n_detections": int(len(t)),
+            "fraction_followed": followed / len(t),
+        }
+        n_all += len(t)
+        n_followed += followed
+    out.update(n_detections=n_all, fraction_followed=n_followed / n_all if n_all else None)
     return out
 
 
@@ -267,7 +338,12 @@ def build_report(run_dir: Path) -> dict[str, Any]:
     det = {}
     for path in sorted((run_dir / "work").glob("sg*_det.npz")):
         with np.load(path) as z:
-            det[int(path.stem[2:].split("_")[0])] = z["time"]
+            det[int(path.stem[2:].split("_")[0])] = (
+                z["time"],
+                z["all_channel_ids"][z["peak_channel"]],
+            )
+    y_range = tuple(manifest["config"]["y_range_um"])
+    real_work = Path(manifest["config"]["inputs"]["extraction_work_dir"])
     with np.load(run_dir / "cache_thr60.npz") as z:
         clips = {int(sg): z[f"times_{i}"] for i, sg in enumerate(z["sort_groups"])}
 
@@ -293,6 +369,10 @@ def build_report(run_dir: Path) -> dict[str, Any]:
             run_dir / "work", manifest["noise"]["calibration"]["target_per_channel_sd_uv"]
         ),
         "double_detections": double_detections(det, planted, window),
+        "detection_multiplicity": {
+            "simulated": detection_multiplicity(run_dir / "work", window, y_range),
+            "real": detection_multiplicity(real_work, window, y_range),
+        },
         "clip_overlap": clip_overlap(clips, planted, fs),
         "provenance": run_provenance(
             seeds={},
@@ -320,8 +400,8 @@ def main() -> None:
         file=sys.stdout,
     )
     print(
-        "double detections isolated:",
-        report["double_detections"]["isolated"],
+        "same-channel double detections (isolated):",
+        report["double_detections"]["same_channel_isolated"],
         "| clip overlap:",
         report["clip_overlap"]["fraction_with_other_planted_spike"],
     )

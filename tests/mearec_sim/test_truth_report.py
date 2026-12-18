@@ -13,6 +13,18 @@ SCRIPT = Path(__file__).parents[2] / "scripts" / "sim_truth_report.py"
 FS = 30_000.0
 
 
+def _write_det(path, detections, locations, **extra):
+    times = np.array([t for t, _ in detections])
+    np.savez(
+        path,
+        time=times,
+        peak_channel=np.array([c for _, c in detections]),
+        all_channel_ids=np.arange(100, 100 + len(locations)),
+        all_channel_locations=np.array(locations, float),
+        **extra,
+    )
+
+
 def _load_script():
     spec = importlib.util.spec_from_file_location("sim_truth_report", SCRIPT)
     module = importlib.util.module_from_spec(spec)
@@ -22,10 +34,25 @@ def _load_script():
 
 # Planted spikes (s). Unit id 7: 1, 2, 3, 4; unit id 9: 2.0004 (0.4 ms after unit 7's 2.0), 5.
 UNIT_SPIKES = {7: [1.0, 2.0, 3.0, 4.0], 9: [2.0004, 5.0]}
-# Detections on the one stream: 1.0 once; 2.0 and 2.0002 for the pair of planted spikes at 2.0 / 2.0004 (each of
-# them has both detections within 0.5 ms, but a second planted spike within 1 ms explains that); 3.0 and 3.0001
-# for the isolated planted spike at 3.0 (a double detection); 4.0, 5.0 once.
-DETECTIONS = [1.0, 2.0, 2.0002, 3.0, 3.0001, 4.0, 5.0]
+# Detections on the one stream as (time, peak channel index into CHANNEL_IDS): 1.0 once; 2.0 and 2.0002 on one
+# channel for the pair of planted spikes at 2.0 / 2.0004 (a duplicate, but a second planted spike within 1 ms is
+# nearby, so not isolated); 3.0 on channel 0 and 3.0001 on channel 1 for the isolated planted spike at 3.0 (a
+# cross-channel pair: not a duplicate); 4.0 and 4.0002 on one channel for the isolated planted spike at 4.0 (a
+# same-channel duplicate); 5.0 once.
+DETECTIONS = [
+    (1.0, 0),
+    (2.0, 0),
+    (2.0002, 0),
+    (3.0, 0),
+    (3.0001, 1),
+    (4.0, 1),
+    (4.0002, 1),
+    (5.0, 0),
+]
+CHANNEL_IDS = np.array([100, 101])
+# Real session's detections for the multiplicity: channel 2 is at y = 3000 um (outside the range); -1.0 and
+# -0.9999 are before the window.
+REAL = [(-1.0, 0), (-0.9999, 0), (0.0, 0), (0.0003, 0), (1.0, 0), (1.0002, 2)]
 # Clips: the window of 2.0 holds the planted 2.0004 (+0.4 ms, inside [-0.467, +0.433] ms); 3.0 and 3.0001 are
 # each other's detection but have one planted spike.
 CLIPS = [1.0, 2.0, 3.0, 3.0001, 5.0]
@@ -54,6 +81,10 @@ def toy_run(tmp_path):
     (sim / "manifest.json").write_text(
         json.dumps(
             {
+                "config": {
+                    "y_range_um": [1000.0, 1640.0],
+                    "inputs": {"extraction_work_dir": str(tmp_path / "real_work")},
+                },
                 "units": [unit(7, 1000.0, 150.0), unit(9, 1000.0, 60.0)],
                 "noise": {"calibration": {"target_per_channel_sd_uv": {"100": 10.0, "101": 10.0}}},
             }
@@ -62,12 +93,15 @@ def toy_run(tmp_path):
     (run / "spec.yaml").write_text(yaml.safe_dump({"recording": {"raw_nwb": str(nwb)}}))
     (run / "resolved.json").write_text(json.dumps({"groups": [{"fs": FS}]}))
     np.savez(run / "position.npz", time=np.linspace(0.0, 6.0, 301))
-    np.savez(
+    _write_det(
         run / "work" / "sg1_det.npz",
-        time=np.array(DETECTIONS),
-        channel_ids=np.array([100, 101]),
+        DETECTIONS,
+        [[0, 1000], [0, 1020]],
+        channel_ids=CHANNEL_IDS,
         cov_ch60=np.diag([10.5**2, 12.0**2]),
     )
+    (tmp_path / "real_work").mkdir()
+    _write_det(tmp_path / "real_work" / "sg4_det.npz", REAL, [[0, 1000], [0, 1020], [0, 3000]])
     np.savez(run / "cache_thr60.npz", sort_groups=np.array([1]), times_0=np.array(CLIPS))
     row = lambda u, n, **kw: {"unit": u, "n_spikes": n, **kw}  # noqa: E731
     (run / "compare_sorted.json").write_text(
@@ -113,13 +147,22 @@ def test_truth_report_fields(toy_run):
     assert noise["max_abs_relative_error"] == pytest.approx(0.2)
     assert noise["n_channels_outside_tol"] == 1
 
-    # planted 2.0 and 2.0004 each have two detections within 0.5 ms but a neighbour within 1 ms; planted 3.0 is
-    # isolated with two detections
+    # planted 2.0 and 2.0004 both see the duplicate pair on one channel, but a planted spike within 1 ms is near;
+    # planted 3.0 has detections on two channels (not counted); planted 4.0 is isolated with a same-channel pair
     doubles = report["double_detections"]
-    assert doubles["twice_or_more"] == 3
-    assert doubles["isolated"] == 1
+    assert doubles["same_channel"] == 3
+    assert doubles["same_channel_isolated"] == 1
     assert doubles["hard_check_passed"] is False
+    assert doubles["per_stream"]["1"]["any_channel_twice_or_more"] == 4
     assert doubles["per_stream"]["1"]["max_detections_within_tol"] == 2
+
+    # simulated: 8 detections, followed within 0.5 ms: 2.0, 3.0, 4.0 -> 3/8. real: the 3 in the window and range
+    # (0.0, 0.0003, 1.0), of which 0.0 is followed -> 1/3
+    multiplicity = report["detection_multiplicity"]
+    assert multiplicity["simulated"]["n_detections"] == 8
+    assert multiplicity["simulated"]["fraction_followed"] == pytest.approx(3 / 8)
+    assert multiplicity["real"]["n_detections"] == 3
+    assert multiplicity["real"]["fraction_followed"] == pytest.approx(1 / 3)
 
     overlap = report["clip_overlap"]
     assert overlap["n_clips"] == 5
@@ -131,13 +174,14 @@ def test_truth_report_fields(toy_run):
     assert len(report["provenance"]["manifest"]) == 64  # SHA-256 of the manifest
 
 
-def test_hard_check_passes_without_isolated_doubles(toy_run):
-    """Dropping the second detection of the isolated spike clears the hard check; the pair stays reported."""
+def test_hard_check_passes_without_isolated_same_channel_doubles(toy_run):
+    """Dropping the duplicate of the isolated spike clears the hard check; the non-isolated pair stays reported."""
     det = toy_run / "work" / "sg1_det.npz"
     with np.load(det) as z:
         arrays = dict(z)
-    arrays["time"] = np.array([t for t in DETECTIONS if t != 3.0001])
+    keep = arrays["time"] != 4.0002
+    arrays["time"], arrays["peak_channel"] = arrays["time"][keep], arrays["peak_channel"][keep]
     np.savez(det, **arrays)
     doubles = _load_script().build_report(toy_run)["double_detections"]
-    assert doubles["twice_or_more"] == 2
-    assert doubles["isolated"] == 0 and doubles["hard_check_passed"] is True
+    assert doubles["same_channel"] == 2
+    assert doubles["same_channel_isolated"] == 0 and doubles["hard_check_passed"] is True
