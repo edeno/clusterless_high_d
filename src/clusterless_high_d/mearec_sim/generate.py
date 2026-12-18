@@ -11,24 +11,23 @@ Config (YAML; every key required unless marked optional)::
     session: str                 NWB file stem
     layer: str                   ladder layer; only L0 (sorted copies, independent trains, uncorrelated noise)
     window_s: [lo, hi]           simulated stretch of the real session clock (position and spike times), s
-    y_range_um: [lo, hi]         hardware depth range: units with their peak contact in it; footprints stay in it
+    y_range_um: [lo, hi]         hardware depth range of the units' peak contacts (footprints may spill out of it,
+                                 but stay on the in-brain contacts, population.Y_RANGE_UM)
     population: sorted           sorted-unit copies only
     template_library: path       MEArec templates.h5 on the NP1.0 probe (scripts/mearec_build_templates.py)
     inputs:
       real_nwb: path             real NWB file (metadata, units table and position; its voltage is never read)
       unit_match: path           unit_match_by_channel.json
       position: path             position.npz of the extraction (time, xy, speed)
-      preproc_dir: path          real preprocessed streams; read only to calibrate the noise
+      extraction_work_dir: path  the real extraction's work/ folder (sg*_det.npz); read only to calibrate the noise
     seeds: {templates: int, spiketrains: int, convolution: int, noise: int, ours: int}
     noise:
       mode: uncorrelated
       level_uv: float or null    MEArec noise_level, uV before filtering; null calibrates it (below)
-      target_window_s: [lo, hi]  optional (null level): session-clock stretch of the real traces for the target
       gain_seconds: float        optional (null level): white noise length for the preprocessing gain
     mearec:
       fs: float                  Hz
-      chunk_duration_s: float    MEArec recordings.chunk_duration; 0 renders the recording as one chunk
-      n_jobs: int                MEArec chunk parallelism; 0 loops
+      n_jobs: int                MEArec n_jobs (one chunk, so it parallelises template preparation only)
     output:
       folder: path               config copy, manifest.json, fields.npz
       large_folder: path         MEArec memmaps, derived templates, NWB
@@ -39,17 +38,23 @@ Config (YAML; every key required unless marked optional)::
 Seeds: ``ours`` seeds the place-field trains and the noise-gain measurement (``np.random.default_rng``) and the
 global ``np.random`` before every MEArec call, which draws from it before applying its own seeds; ``templates``,
 ``spiketrains``, ``convolution`` and ``noise`` are MEArec's. Template selection and spike-train generation are
-bypassed (``template_ids`` over the derived file, ``SpikeTrainGenerator(spiketrains=...)``) and spikes get no
-random jitter (``L0_TEMPLATES``), so of MEArec's seeds only ``noise`` changes the voltage.
+bypassed (``template_ids`` over the derived file, ``SpikeTrainGenerator(spiketrains=...)``), so of MEArec's seeds
+``convolution`` (each spike's sub-sample jitter copy) and ``noise`` change the voltage.
 
-Noise calibration: the target is the median over the y range's channels of the robust (MAD) SD of the real
-preprocessed traces in ``target_window_s``; MEArec's noise is added before the extraction's band-pass and median
-reference, so its level is the target over the preprocessing's noise gain, measured on white noise run through
-the simulated hardware and the extraction's own preprocessing (``preprocessing_noise_gain``).
+Rendering: MEArec renders the recording as one chunk. It draws each spike's jitter copy separately in every chunk,
+so a spike within a template length of a chunk boundary would get one copy on each side of it (a step); one chunk
+keeps MEArec's jitter without that. Our ADC-delay and NWB-writing blocks (``DelayedCounts``) stay chunked.
+
+Noise calibration: the target is the real extraction's own noise SD (``NOISE_ESTIMATOR``) over the y range's
+channels, which excludes samples near detections; MEArec's noise is added before the extraction's band-pass and
+median reference, so its level is the target over the preprocessing's noise gain, measured on white noise run
+through the simulated hardware and the extraction's own preprocessing (``preprocessing_noise_gain``).
 """
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import shutil
 import socket
@@ -76,6 +81,9 @@ from clusterless_high_d.mearec_sim.population import (
     sorted_unit_targets,
     template_footprint_y_um,
 )
+from clusterless_high_d.mearec_sim.population import (
+    Y_RANGE_UM as IN_BRAIN_Y_UM,
+)
 from clusterless_high_d.mearec_sim.probe import (
     DROPPED_CHANNELS,
     N_CHANNELS,
@@ -86,7 +94,17 @@ from clusterless_high_d.simulation import GRID_CM
 
 SHIFT_STEP_UM = 40.0  # match_templates' step: two 20 um rows, which keeps the contact stagger
 ADC_MARGIN_S = 0.5  # real data on each side of a block before the FFT ADC shift (raw_nwb.MARGIN_S)
-MAD_TO_SD = 1.4826  # SD of a Gaussian over its median absolute deviation
+NOISE_ESTIMATOR = (
+    "lowocc/benchmark/extract/extract_shank.py: per kept channel sqrt(diag(cov_ch60)) from work/sg*_det.npz,"
+    " i.e. the SD of the preprocessed samples >= 2 ms from every 60 uV detection in the position window (the"
+    " per-channel values behind noise_sd_median60); median over the channels with y in [lo, hi)"
+)
+# MEArec verbose lines that open its stages, for the per-stage timing in the manifest
+MEAREC_STAGES = {
+    "Padding template edges": "templates",
+    "Convolution seed": "convolution",
+    "Adding noise": "noise",
+}
 WRITE_TEST_MB = 200
 PACKAGES = (
     "MEArec",
@@ -114,11 +132,6 @@ L0_RECORDINGS = {
     "overlap": False,
     "extract_waveforms": False,
 }
-# One jitter copy per template. MEArec otherwise draws a random sub-sample-shifted copy for every spike, separately
-# in each chunk, so a spike within a template length of a chunk boundary is drawn with one copy on each side: a
-# step at the boundary (copies differ by up to a quarter of the trough on the flanks of the smoke library's
-# templates). With one copy, chunked generation equals one-chunk generation; spikes keep whole-sample timing.
-L0_TEMPLATES = {"n_jitters": 1}
 
 
 def _raw_nwb():
@@ -200,16 +213,17 @@ def simulate_voltage(
     fs: float,
     noise_mode: str,
     noise_level_uv: float,
-    chunk_duration_s: float,
     seeds: dict[str, int],
     tmp_folder: Path,
     n_jobs: int = 0,
 ):
     """MEArec voltage of units firing ``spike_times``, unit ``i`` with template ``i`` of ``templates_file``.
 
-    MEArec places each spike's template so its peak falls on sample ``floor(t fs)``; with ``L0_TEMPLATES`` every
-    spike of a unit gets the same copy (no random sub-sample jitter, see there). The global ``np.random`` is seeded with
-    ``seeds["ours"]`` first, because MEArec draws from it before applying its own seeds.
+    MEArec places each spike's template so its peak falls on sample ``floor(t fs)`` and picks one of its
+    ``n_jitters`` sub-sample-shifted copies at random (convolution seed). The recording is rendered as one chunk
+    (module docstring). The global ``np.random`` is seeded with ``seeds["ours"]`` first, because MEArec draws from it
+    before applying its own seeds. MEArec's verbose output goes to stdout; the time each stage starts is kept in
+    ``recgen.stage_start_s`` (seconds from the call, keys of ``MEAREC_STAGES``).
 
     Parameters
     ----------
@@ -222,8 +236,6 @@ def simulate_voltage(
         Recording sampling rate, Hz.
     noise_mode, noise_level_uv : str, float
         MEArec ``noise_mode`` and ``noise_level`` (uV SD per sample before any filter).
-    chunk_duration_s : float
-        MEArec ``chunk_duration``; 0 is one chunk.
     seeds : dict
         ``templates``, ``spiketrains``, ``convolution``, ``noise`` and ``ours``.
     tmp_folder : Path
@@ -247,30 +259,48 @@ def simulate_voltage(
     params["recordings"].update(
         L0_RECORDINGS,
         fs=float(fs),
-        chunk_duration=float(chunk_duration_s),
+        chunk_duration=float(duration_s),  # one chunk
         noise_mode=noise_mode,
         noise_level=float(noise_level_uv),
     )
-    params["templates"].update(L0_TEMPLATES)
     params["seeds"] = {
         k: int(seeds[k]) for k in ("templates", "spiketrains", "convolution", "noise")
     }
     np.random.seed(int(seeds["ours"]))
-    recgen = MEArec.gen_recordings(
-        params=params,
-        templates=str(templates_file),
-        spgen=MEArec.SpikeTrainGenerator(spiketrains=trains),
-        tmp_mode="memmap",
-        tmp_folder=Path(tmp_folder),
-        template_ids=np.arange(len(trains)),
-        n_jobs=n_jobs,
-        verbose=False,
-    )
+    clock = _StageClock(sys.stdout)
+    with contextlib.redirect_stdout(clock):
+        recgen = MEArec.gen_recordings(
+            params=params,
+            templates=str(templates_file),
+            spgen=MEArec.SpikeTrainGenerator(spiketrains=trains),
+            tmp_mode="memmap",
+            tmp_folder=Path(tmp_folder),
+            template_ids=np.arange(len(trains)),
+            n_jobs=n_jobs,
+            verbose=1,
+        )
+    recgen.stage_start_s = clock.started
     # MEArec reorders trains by cell type when annotated; ours carry none, so unit i must still be train i
     for i, (ours, theirs) in enumerate(zip(spike_times, recgen.spiketrains, strict=True)):
         if not np.array_equal(np.asarray(ours, float), theirs.times.rescale("s").magnitude):
             raise RuntimeError(f"MEArec changed the order or the times of spike train {i}")
     return recgen
+
+
+class _StageClock(io.TextIOBase):
+    """A stdout pass-through that keeps the time each ``MEAREC_STAGES`` line first appears, s from creation."""
+
+    def __init__(self, stream):
+        self.stream, self.t0, self.started = stream, time.perf_counter(), {}
+
+    def write(self, text: str) -> int:
+        for marker, stage in MEAREC_STAGES.items():
+            if marker in text and stage not in self.started:
+                self.started[stage] = time.perf_counter() - self.t0
+        return self.stream.write(text)
+
+    def flush(self) -> None:
+        self.stream.flush()
 
 
 class DelayedCounts:
@@ -307,13 +337,11 @@ class DelayedCounts:
         return counts
 
 
-def real_noise_sd_uv(
-    preproc_dir: Path, y_range_um: tuple[float, float], window_s: tuple[float, float]
-) -> dict[str, object]:
-    """Robust SD of the real preprocessed traces of the channels with y in ``[lo, hi)`` over ``window_s``.
+def real_noise_sd_uv(work_dir: Path, y_range_um: tuple[float, float]) -> dict[str, object]:
+    """The real extraction's noise SD of each kept channel with y in ``[lo, hi)``, and their median.
 
-    Per channel: 1.4826 x the median absolute deviation from the median (insensitive to the spikes in it).
-    The stream files are float32 uV with a ``.json`` sidecar (``raw_nwb.open_preprocessed``'s session clock).
+    ``NOISE_ESTIMATOR``: ``sqrt(diag(cov_ch60))`` of each ``sg*_det.npz`` in the extraction's ``work`` folder, whose
+    rows follow its ``channel_ids`` and ``channel_locations`` (kept channels only).
 
     Returns
     -------
@@ -321,22 +349,15 @@ def real_noise_sd_uv(
         ``median_sd_uv`` over channels and ``per_channel_sd_uv`` keyed by hardware channel.
     """
     per_channel = {}
-    for meta_path in sorted(Path(preproc_dir).glob("sg*.npy.json")):
-        meta = json.loads(meta_path.read_text())
-        y = np.asarray(meta["channel_locations"], float)[:, 1]
-        columns = np.flatnonzero((y >= y_range_um[0]) & (y < y_range_um[1]))
-        if not columns.size:
-            continue
-        first = meta["first_sample"] - (meta["t_start"] - meta["time_offset_s"]) * meta["fs"]
-        rows = [int(round(t * meta["fs"] - first)) for t in window_s]
-        traces = np.load(str(meta_path)[: -len(".json")], mmap_mode="r")
-        x = np.asarray(traces[rows[0] : rows[1]][:, columns], float)
-        sd = MAD_TO_SD * np.median(np.abs(x - np.median(x, axis=0)), axis=0)
-        per_channel.update(
-            {int(meta["channel_ids"][c]): float(s) for c, s in zip(columns, sd, strict=True)}
-        )
+    for det in sorted(Path(work_dir).glob("sg*_det.npz")):
+        with np.load(det) as z:
+            y = z["channel_locations"][:, 1]
+            sd = np.sqrt(np.diag(z["cov_ch60"]))
+            ids = z["channel_ids"]
+        keep = (y >= y_range_um[0]) & (y < y_range_um[1])
+        per_channel.update({int(c): float(v) for c, v in zip(ids[keep], sd[keep], strict=True)})
     if not per_channel:
-        raise ValueError(f"no preprocessed channel of {preproc_dir} has y in {y_range_um}")
+        raise ValueError(f"no channel of {work_dir}/sg*_det.npz has y in {y_range_um}")
     return {
         "median_sd_uv": float(np.median(list(per_channel.values()))),
         "per_channel_sd_uv": per_channel,
@@ -353,13 +374,13 @@ def preprocessing_noise_gain(
     rng: np.random.Generator,
     reference: bool = True,
 ) -> float:
-    """Robust SD after the extraction's preprocessing over the SD of white noise added before the hardware.
+    """SD after the extraction's preprocessing over the SD of white noise added before the hardware.
 
     White noise of SD ``sigma_uv`` on all 384 channels goes through the simulated NP1.0 hardware (ADC offsets,
     10-bit counts) and the extraction's preprocessing (``raw_nwb.filter_and_reference``: band-pass, phase-shift
     correction, median of the in-brain channels of ``y_range_um`` minus channel 191 — the resolver's reference
-    for a simulated file); the gain is the median over those channels of the robust SD, away from the ends,
-    divided by ``sigma_uv``. ``reference=False`` leaves the median reference out.
+    for a simulated file); the gain is the median over those channels of the SD, away from the ends, divided by
+    ``sigma_uv``. The noise is all there is, so the SD is the extraction's estimator (``NOISE_ESTIMATOR``) here. ``reference=False`` leaves the median reference out.
     """
     raw_nwb = _raw_nwb()
     n = int(round(seconds * fs))
@@ -375,8 +396,7 @@ def preprocessing_noise_gain(
     )
     edge = int(round(raw_nwb.MARGIN_S * fs))
     y = out[edge : n - edge][:, channels]
-    sd = MAD_TO_SD * np.median(np.abs(y - np.median(y, axis=0)), axis=0)
-    return float(np.median(sd) / sigma_uv)
+    return float(np.median(y.std(axis=0)) / sigma_uv)
 
 
 def write_speed_mb_s(folder: Path, n_mb: int = WRITE_TEST_MB) -> float:
@@ -444,7 +464,7 @@ def generate_session(config: Path) -> Path:
     """
     import MEArec
 
-    from clusterless_high_d.mearec_sim.nwb import write_simulated_nwb
+    from clusterless_high_d.mearec_sim.nwb import BUFFER_SAMPLES, write_simulated_nwb
 
     t_start = time.perf_counter()
     timings = {}
@@ -483,7 +503,7 @@ def generate_session(config: Path) -> Path:
         peak_amp,
         targets,
         footprint_y_um=template_footprint_y_um(lib_templates),
-        y_range_um=y_range,
+        y_range_um=IN_BRAIN_Y_UM,  # footprints may spill out of the blocks, not off the in-brain contacts
     )
     derived_file = derive_templates(
         Path(cfg["template_library"]), matches, large / "derived_templates.h5"
@@ -520,9 +540,7 @@ def generate_session(config: Path) -> Path:
     calibration = None
     t0 = time.perf_counter()
     if noise_cfg["level_uv"] is None:
-        target = real_noise_sd_uv(
-            Path(cfg["inputs"]["preproc_dir"]), y_range, tuple(noise_cfg["target_window_s"])
-        )
+        target = real_noise_sd_uv(Path(cfg["inputs"]["extraction_work_dir"]), y_range)
         gain_rng = np.random.default_rng([seeds["ours"], 1])
         # measure the gain near the answer (band-pass gain ~0.6), so quantization weighs as it will
         probe_sigma = target["median_sd_uv"] / 0.6
@@ -534,10 +552,10 @@ def generate_session(config: Path) -> Path:
             noise_level, fs, uv_per_count, y_range, seconds=noise_cfg["gain_seconds"], rng=gain_rng
         )
         calibration = {
-            "target_window_s": noise_cfg["target_window_s"],
             "target_sd_uv": target["median_sd_uv"],
             "target_per_channel_sd_uv": target["per_channel_sd_uv"],
-            "estimator": "1.4826 * median |x - median x| per channel, median over channels",
+            "estimator": NOISE_ESTIMATOR,
+            "estimator_input": str(Path(cfg["inputs"]["extraction_work_dir"]).resolve()),
             "gain": gain,
             "gain_measured_at_uv": probe_sigma,
             "mearec_noise_level_uv": noise_level,
@@ -559,12 +577,20 @@ def generate_session(config: Path) -> Path:
         fs=fs,
         noise_mode=noise_cfg["mode"],
         noise_level_uv=noise_level,
-        chunk_duration_s=float(cfg["mearec"]["chunk_duration_s"]),
         seeds=seeds,
         tmp_folder=tmp_folder,
         n_jobs=int(cfg["mearec"]["n_jobs"]),
     )
     timings["gen_recordings_s"] = time.perf_counter() - t0
+    stage = recgen.stage_start_s
+    timings["mearec_stages_s"] = {
+        "setup": stage["templates"],
+        "templates": stage["convolution"] - stage["templates"],
+        "convolution": stage["noise"] - stage["convolution"],
+        "noise": timings["gen_recordings_s"] - stage["noise"],
+    }
+    peak_after_mearec_mb = provenance.peak_rss_mb()
+    n_jitters = int(recgen.info["templates"]["n_jitters"])
     n_samples = recgen.recordings.shape[0]
     _log(f"gen_recordings: {n_samples} samples in {timings['gen_recordings_s']:.1f} s")
 
@@ -662,7 +688,13 @@ def generate_session(config: Path) -> Path:
         "host": socket.gethostname(),
         "large_folder_write_speed_mb_s": write_speed,
         "mearec": mearec_info,
-        "mearec_l0_settings": {"recordings": L0_RECORDINGS, "templates": L0_TEMPLATES},
+        "mearec_l0_settings": L0_RECORDINGS,
+        "rendering": {
+            "mearec_chunk_duration_s": duration,
+            "mearec_chunks": 1,
+            "n_jitters": n_jitters,
+            "write_buffer_samples": BUFFER_SAMPLES,
+        },
         "noise": {
             "mode": noise_cfg["mode"],
             "mearec_noise_level_uv": noise_level,
@@ -680,6 +712,7 @@ def generate_session(config: Path) -> Path:
         "n_clipped": int(n_clipped),
         "timings_s": timings,
         "peak_rss_mb": provenance.peak_rss_mb(),
+        "peak_rss_mb_after_gen_recordings": peak_after_mearec_mb,
         "extrapolation": extrapolate(
             timings,
             n_samples=n_samples,
@@ -695,33 +728,56 @@ def generate_session(config: Path) -> Path:
 FULL_DURATION_S = 727.08  # the extraction window's position span (gio053, 0-727.1 s)
 
 
-def extrapolate(
-    timings: dict[str, float], *, n_samples: int, n_units: int, n_units_full: int, fs: float
-) -> dict[str, object]:
-    """Wall time and disk of the same run at the full window on the whole in-brain shank, from this run.
+def single_chunk_ram_gb(n_samples: int, n_units: int) -> dict[str, float]:
+    """In-memory arrays of MEArec's one-chunk rendering at its largest, GB, from its code (MEArec 1.11.0).
 
-    MEArec already computes every one of the 384 channels, so channel count does not scale. Duration scales every
-    stage linearly. Units scale MEArec's convolution and its per-unit spike-trace memmap; noise and the ADC delay,
-    count and write stage do not. Without a split of ``gen_recordings`` into convolution and noise, its time is
-    given as a range: linear in duration only (noise-bound) to linear in duration times units (convolution-bound).
-    The full shank's unit count is the sorted units only; the unsorted population is not sized yet.
+    Convolution holds the padded chunk (384 channels) and spike traces (one column per unit) in float32, then a
+    float32 copy of each when returning and another when adding into the memmaps: about 3 x 4 bytes per sample
+    and channel plus 2 x 4 per sample and unit. Uncorrelated noise holds ``noise_level * randn`` in float64 (the
+    product and its operand, 16 bytes per sample and channel), then two float32 copies after the operand is freed.
+    Memmap pages the process touches are on top of this (``memmap_gb``; file-backed, reclaimable).
+    """
+    gb = 1e-9
+    return {
+        "convolution_gb": (3 * 4 * N_CHANNELS + 2 * 4 * n_units) * n_samples * gb,
+        "noise_gb": 16 * N_CHANNELS * n_samples * gb,
+        "memmap_gb": (2 * 4 * N_CHANNELS + 4 * n_units) * n_samples * gb,
+    }
+
+
+def extrapolate(
+    timings: dict, *, n_samples: int, n_units: int, n_units_full: int, fs: float
+) -> dict[str, object]:
+    """Wall time, memory and disk of the same run at the full window on the whole in-brain shank, from this run.
+
+    MEArec computes all 384 channels at any y range, so channel count does not scale. Per MEArec stage: setup is
+    fixed, template preparation scales with units, convolution with duration x units (spikes), noise with
+    duration; the ADC delay and write stage scales with duration. The full shank's unit count is the sorted units
+    only; the unsorted population is not sized yet. Memory is ``single_chunk_ram_gb`` at the full size, with its
+    value at this run's size given next to the measured peak to check it.
     """
     n_full = int(round(FULL_DURATION_S * fs))
     d, u = n_full / n_samples, n_units_full / n_units
+    stage = timings["mearec_stages_s"]
+    gen = (
+        stage["setup"] + stage["templates"] * u + stage["convolution"] * d * u + stage["noise"] * d
+    )
     gb = 1e-9
     return {
         "full_duration_s": FULL_DURATION_S,
         "duration_factor": d,
         "unit_factor_sorted_only": u,
         "assumptions": [
-            "linear in duration for every stage",
             "no channel factor: all 384 channels are simulated and written at any y range",
-            "gen_recordings between linear in duration only and linear in duration x sorted units",
-            "delay and write linear in duration only",
+            "MEArec setup fixed, templates x units, convolution x duration x units, noise x duration",
+            "delay and write x duration",
             "unsorted (hash) units not included",
         ],
-        "gen_recordings_s": [timings["gen_recordings_s"] * d, timings["gen_recordings_s"] * d * u],
+        "gen_recordings_s": gen,
         "delay_and_write_s": timings["delay_and_write_s"] * d,
+        "noise_calibration_s": timings["noise_calibration_s"],
+        "ram_gb_this_run": single_chunk_ram_gb(n_samples, n_units),
+        "ram_gb_full": single_chunk_ram_gb(n_full, n_units_full),
         "disk_gb": {
             "mearec_recordings_memmap": n_full * N_CHANNELS * 4 * gb,
             "mearec_noise_memmap": n_full * N_CHANNELS * 4 * gb,

@@ -1,7 +1,7 @@
 """The generation driver: derived templates, seeded MEArec runs, chunk edges, ADC delays by block, noise level.
 
 The MEArec tests need the generation env and the smoke library (``templates/smoke_v2``); see ``test_probe.py`` for
-the command. With MEAREC_GEN_ENV=1 a missing module or library fails instead of skipping. Sizes are small: 2 s
+the command. With MEAREC_GEN_ENV=1 a missing module or library fails instead of skipping. Sizes are small: 1-2 s
 recordings, and one 60 s recording for the place-field check.
 """
 
@@ -20,6 +20,7 @@ import yaml
 from clusterless_high_d.mearec_sim.generate import (
     DelayedCounts,
     preprocessing_noise_gain,
+    real_noise_sd_uv,
     shift_along_shank,
 )
 from clusterless_high_d.mearec_sim.population import Match
@@ -69,7 +70,7 @@ def _config(folder: Path, *, window_s, y_range_um, noise_level_uv=10.0, noise_se
             "real_nwb": str(REAL_NWB),
             "unit_match": str(DATA / "unit_match_by_channel.json"),
             "position": str(DATA / "position.npz"),
-            "preproc_dir": str(DATA / "preproc"),
+            "extraction_work_dir": str(DATA / "work"),
         },
         "seeds": {
             "templates": 1,
@@ -79,7 +80,7 @@ def _config(folder: Path, *, window_s, y_range_um, noise_level_uv=10.0, noise_se
             "ours": 5,
         },
         "noise": {"mode": "uncorrelated", "level_uv": noise_level_uv},
-        "mearec": {"fs": FS, "chunk_duration_s": 1.0, "n_jobs": 0},
+        "mearec": {"fs": FS, "n_jobs": 0},
         "output": {"folder": str(folder), "large_folder": str(folder / "large")},
     }
     path = folder / "config.yaml"
@@ -194,41 +195,89 @@ def test_derived_templates_measure_as_matched(mearec, tmp_path):
     )
 
 
-def test_spike_across_chunk_edge(mearec, tmp_path):
-    """Spikes 0.5 ms before a chunk boundary: the chunked recording equals the one-chunk recording."""
-    from clusterless_high_d.mearec_sim.generate import derive_templates, simulate_voltage
+def _render(templates, spikes, duration_s, folder, noise_level_uv=0.0):
+    from clusterless_high_d.mearec_sim.generate import simulate_voltage
 
+    seeds = {"templates": 1, "spiketrains": 2, "convolution": 3, "noise": 4, "ours": 5}
+    return simulate_voltage(
+        templates,
+        spikes,
+        duration_s,
+        fs=FS,
+        noise_mode="uncorrelated",
+        noise_level_uv=noise_level_uv,
+        seeds=seeds,
+        tmp_folder=folder,
+    )
+
+
+def test_one_chunk_keeps_the_sub_sample_jitter(mearec, tmp_path):
+    """MEArec renders in one chunk with its jitter copies, so a unit's spikes are not one repeated waveform."""
+    from clusterless_high_d.mearec_sim.generate import derive_templates
+
+    templates = derive_templates(
+        SMOKE / "templates.h5", [Match(4, 0, 1.0, 0.0, 0.0, True)], tmp_path / "derived.h5"
+    )
+    times = 0.05 + 0.03 * np.arange(30)
+    recgen = _render(templates, [times], 1.0, tmp_path / "tmp")
+    assert recgen.info["templates"]["n_jitters"] == 10  # MEArec's default
+    assert recgen.info["recordings"]["chunk_duration"] == 1.0  # the whole recording
+    v = np.array(recgen.recordings, dtype=np.float64)
+    channel = int(np.argmax(np.abs(v).max(axis=0)))
+    snippets = np.stack([v[int(t * FS) - 20 : int(t * FS) + 40, channel] for t in times])
+    trough = np.abs(snippets.min())
+    spread = np.ptp(snippets, axis=0).max() / trough
+    print(f"largest spike-to-spike difference: {spread:.3f} of the trough")
+    assert spread > 0.05  # copies differ by ~15% of the trough on the flanks; one copy would give 0
+
+
+def test_spike_across_chunk_edge(mearec, tmp_path):
+    """Spikes 0.5 ms before a write-buffer boundary keep their full template through the blocked ADC delays.
+
+    MEArec renders one chunk, so the chunk edges left are ``DelayedCounts``': its 1 s blocks must equal the delays
+    applied to the whole recording at the spike and, after the extraction's band-pass, everywhere.
+    """
+    from clusterless_high_d.mearec_sim.generate import derive_templates
+    from clusterless_high_d.mearec_sim.hardware import apply_np1_adc_delays
+
+    raw_nwb = _raw_nwb()
     matches = [Match(i, 0, 1.0, 0.0, 0.0, True) for i in (0, 9, 18)]
     templates = derive_templates(SMOKE / "templates.h5", matches, tmp_path / "derived.h5")
-    spikes = [np.array([1.0 - 0.0005]) for _ in matches]
-    seeds = {"templates": 1, "spiketrains": 2, "convolution": 3, "noise": 4, "ours": 5}
+    recgen = _render(templates, [np.array([1.0 - 0.0005]) for _ in matches], 3.0, tmp_path / "tmp")
+    voltage = np.array(recgen.recordings, dtype=np.float32)
+    whole = apply_np1_adc_delays(voltage, FS)
+    reader = DelayedCounts(voltage, FS, UV_PER_COUNT)
+    block = int(FS)
+    blocked = np.concatenate([reader.delayed(a, a + block) for a in range(0, len(voltage), block)])
 
-    def run(chunk_s, name):
-        recgen = simulate_voltage(
-            templates,
-            spikes,
-            2.0,
-            fs=FS,
-            noise_mode="uncorrelated",
-            noise_level_uv=0.0,
-            chunk_duration_s=chunk_s,
-            seeds=seeds,
-            tmp_folder=tmp_path / name,
-        )
-        return np.array(recgen.recordings, dtype=np.float64)
-
-    chunked, whole = run(1.0, "chunked"), run(0.0, "whole")
-    boundary = int(FS)
+    boundary = block
     peak_channels = np.abs(whole).max(axis=0) > 0.1 * np.abs(whole).max()
     assert (
-        np.abs(whole[boundary - 60 : boundary, peak_channels]).max() > 20.0
+        np.abs(blocked[boundary - 60 : boundary, peak_channels]).max() > 20.0
     )  # trough before the edge
     assert (
-        np.abs(whole[boundary : boundary + 90, peak_channels]).max() > 5.0
+        np.abs(blocked[boundary : boundary + 90, peak_channels]).max() > 5.0
     )  # repolarisation after it
-    step = np.abs(chunked - whole).max()
-    print(f"largest chunked - one-chunk difference: {step:.3g} uV")
-    assert step < 0.01  # noise SD is ~10 uV
+    spike = np.abs(blocked - whole)[boundary - 100 : boundary + 200].max()
+    sos = raw_nwb.bandpass_sos([300.0, 6000.0], FS)
+    interior = slice(int(raw_nwb.MARGIN_S * FS), len(voltage) - int(raw_nwb.MARGIN_S * FS))
+    filtered = np.abs(
+        scipy.signal.sosfiltfilt(sos, blocked, axis=0)
+        - scipy.signal.sosfiltfilt(sos, whole, axis=0)
+    )[interior].max()
+    print(f"blocked - whole: {spike:.4f} uV at the spike, {filtered:.4f} uV band-passed")
+    assert spike < UV_PER_COUNT / 10 and filtered < UV_PER_COUNT / 10
+
+
+def test_noise_target_is_the_extraction_noise_sd():
+    """The target reproduces the extraction's own noise_sd_median60 of a stream, and covers the y range's channels."""
+    work = DATA / "work"
+    sg4 = json.loads((work / "sg4_det.json").read_text())
+    block = real_noise_sd_uv(work, (960.0, 1280.0))  # exactly sort group 4's contacts
+    assert block["median_sd_uv"] == pytest.approx(sg4["noise_sd_median60"], rel=1e-12)
+    phase_a = real_noise_sd_uv(work, (1000.0, 1640.0))
+    assert sorted(phase_a["per_channel_sd_uv"]) == list(range(100, 164))
+    print(f"noise target at 1,000-1,640 um: {phase_a['median_sd_uv']:.3f} uV")
 
 
 @pytest.fixture(scope="module")
