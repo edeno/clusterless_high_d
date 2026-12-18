@@ -17,6 +17,8 @@ and each model's wall time, templates made and peak memory.
 """
 
 import argparse
+import hashlib
+import importlib.metadata
 import json
 import resource
 import shutil
@@ -35,6 +37,8 @@ from clusterless_high_d.mearec_sim.probe import (
     register_np1_probe,
 )
 
+EXTRACTION_HELPERS = Path("/cumulus/edeno/lowocc/benchmark/public/extract/raw_nwb.py")
+PACKAGES = ("MEArec", "NEURON", "MEAutility", "LFPy", "numpy", "scipy")
 PER_MODEL_FIELDS = ("seed", "n_templates", "wall_s", "wall_s_per_template", "peak_rss_mb")
 
 
@@ -43,11 +47,47 @@ def peak_rss_mb() -> float:
     return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024.0  # Linux reports kB
 
 
+def file_digest(path: Path) -> str:
+    """SHA-256 of one file."""
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def tree_digest(folder: Path) -> str:
+    """SHA-256 over the relative paths and contents of every file under ``folder``, in sorted order."""
+    h = hashlib.sha256()
+    for f in sorted(p for p in Path(folder).rglob("*") if p.is_file()):
+        h.update(str(f.relative_to(folder)).encode())
+        h.update(f.read_bytes())
+    return h.hexdigest()
+
+
+def package_versions() -> dict[str, str]:
+    """Installed versions of the packages the library depends on, plus Python."""
+    versions = {name: importlib.metadata.version(name) for name in PACKAGES}
+    versions["python"] = sys.version.split()[0]
+    return versions
+
+
+def git_state() -> dict[str, object]:
+    """Commit of the repository holding this script, and whether tracked files have uncommitted changes."""
+    cwd = Path(__file__).resolve().parent
+    commit = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=cwd, capture_output=True, text=True, check=True
+    ).stdout.strip()
+    status = subprocess.run(
+        ["git", "status", "--porcelain", "--untracked-files=no"],
+        cwd=cwd,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    return {"commit": commit, "uncommitted_changes": bool(status.strip())}
+
+
 def build_one_model(args: argparse.Namespace, model: str) -> None:
     """Generate ``args.n_per_model`` templates of one cell model into ``args.out`` (templates.h5, manifest.json)."""
     import MEArec
     import MEAutility
-    import neuron
 
     hardware = np1_hardware_locations()
     y_lo, y_hi = args.y_range if args.y_range else (hardware[:, 1].min(), hardware[:, 1].max())
@@ -90,11 +130,11 @@ def build_one_model(args: argparse.Namespace, model: str) -> None:
             "wall_s": wall,
             "wall_s_per_template": wall / max(n_made, 1),
             "peak_rss_mb": peak_rss_mb(),
-            "versions": {
-                "MEArec": MEArec.__version__,
-                "NEURON": neuron.__version__,
-                "python": sys.version.split()[0],
-            },
+            "versions": package_versions(),
+            "probe_yaml_sha256": file_digest(probe_yaml),
+            "cell_model_sha256": tree_digest(
+                Path(MEArec.__file__).parent / "cell_models" / "bbp" / model
+            ),
             "mearec_offset_um": {"y": float(offset_y), "x": float(offset_x)},
             "soma_ylim_mearec_um": params["ylim"],
         }
@@ -186,7 +226,14 @@ def main() -> None:
         "args": {
             k: str(v) if isinstance(v, Path) else v for k, v in vars(args).items() if k != "worker"
         },
+        "git": git_state(),
         "versions": first["versions"],
+        "seeds": {m: v["seed"] for m, v in per_model.items()},
+        "input_sha256": {
+            "probe_yaml": first["probe_yaml_sha256"],
+            "extraction_raw_nwb.py": file_digest(EXTRACTION_HELPERS),
+            "cell_models": {m: v["cell_model_sha256"] for m, v in per_model.items()},
+        },
         "mearec_offset_um": first["mearec_offset_um"],
         "soma_ylim_mearec_um": first["soma_ylim_mearec_um"],
         "n_templates": n_total,

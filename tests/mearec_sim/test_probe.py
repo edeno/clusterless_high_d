@@ -1,10 +1,19 @@
-"""The Neuropixels 1.0 probe MEArec simulates on matches the real extraction's geometry and channel order."""
+r"""The Neuropixels 1.0 probe MEArec simulates on matches the real extraction's geometry and channel order.
+
+``test_mearec_order_maps_to_hardware_order`` and ``test_library.py`` need MEAutility and MEArec, which the
+decode ``.venv`` lacks, so there they skip. Run them where they matter, with MEAREC_GEN_ENV=1 so that a missing
+module or library fails instead of skipping::
+
+    cd /cumulus/edeno/clusterless_high_d-waveforms && PYTHONPATH=src MEAREC_GEN_ENV=1 \
+      ~/.local/bin/uv run --no-project --python 3.11 --with "NEURON<9" --with MEArec==1.11.0 --with LFPy \
+      --with MEAutility --with pynwb --with h5py --with pyyaml --with numpy --with scipy --with pytest \
+      python -m pytest tests/mearec_sim -q -p no:cacheprovider -c /dev/null --rootdir .
+"""
 
 import json
 import sys
 
 import numpy as np
-import pytest
 
 from clusterless_high_d.mearec_sim.probe import (
     in_brain_channels,
@@ -27,8 +36,8 @@ def test_np1_locations_match_real_extraction():
     np.testing.assert_array_equal(np1_hardware_locations(), raw_nwb.np1_locations(np.arange(384)))
 
 
-def test_mearec_order_maps_to_hardware_order():
-    mu = pytest.importorskip("MEAutility")
+def test_mearec_order_maps_to_hardware_order(require_module):
+    mu = require_module("MEAutility")
     name = f"np1_test_{np.random.default_rng().integers(1 << 30)}"
     path = register_np1_probe(name)
     try:
