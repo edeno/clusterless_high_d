@@ -415,3 +415,23 @@ def test_spikes_and_position_share_one_clock(mearec, tmp_path):
     assert abs(best) <= tolerance
     assert abs(best_late) > tolerance  # the bound catches a 0.2 s offset...
     assert abs(best_late - round(-0.2 / dt)) <= tolerance  # ...and the scan finds it, with its sign
+
+
+def test_a_missing_mearec_stage_marker_is_recorded_as_null():
+    """MEArec's printed stage markers time its stages; one missing must not lose the run's manifest."""
+    from clusterless_high_d.mearec_sim.generate import extrapolate, mearec_stage_seconds
+
+    started = {"templates": 2.0, "convolution": 5.0, "noise": 9.0}
+    assert mearec_stage_seconds(started, 20.0) == {
+        "setup": 2.0,
+        "templates": 3.0,
+        "convolution": 4.0,
+        "noise": 11.0,
+    }
+    del started["convolution"]
+    stages = mearec_stage_seconds(started, 20.0)
+    assert stages == {"setup": 2.0, "templates": None, "convolution": None, "noise": 11.0}
+    timings = {"mearec_stages_s": stages, "delay_and_write_s": 10.0, "noise_calibration_s": 1.0}
+    out = extrapolate(timings, n_samples=30_000, n_units=2, n_units_full=4, fs=FS)
+    assert out["gen_recordings_s"] is None
+    assert out["delay_and_write_s"] == pytest.approx(10.0 * round(727.08 * FS) / 30_000)

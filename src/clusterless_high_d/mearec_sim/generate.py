@@ -287,6 +287,38 @@ def simulate_voltage(
     return recgen
 
 
+def mearec_stage_seconds(
+    stage_start_s: dict[str, float], gen_recordings_s: float
+) -> dict[str, float | None]:
+    """Wall time of each MEArec stage from the times its ``MEAREC_STAGES`` markers were printed.
+
+    Parameters
+    ----------
+    stage_start_s : dict
+        Stage name to the time its marker first appeared, s from the start of ``gen_recordings``; a stage whose
+        marker never appeared is absent.
+    gen_recordings_s : float
+        Wall time of the whole ``gen_recordings`` call.
+
+    Returns
+    -------
+    dict
+        ``setup``, ``templates``, ``convolution`` and ``noise`` seconds; a stage bounded by a missing marker is
+        None.
+    """
+
+    def between(start: float | None, stop: float | None) -> float | None:
+        return None if start is None or stop is None else stop - start
+
+    start = stage_start_s.get
+    return {
+        "setup": start("templates"),
+        "templates": between(start("templates"), start("convolution")),
+        "convolution": between(start("convolution"), start("noise")),
+        "noise": between(start("noise"), gen_recordings_s),
+    }
+
+
 class _StageClock(io.TextIOBase):
     """A stdout pass-through that keeps the time each ``MEAREC_STAGES`` line first appears, s from creation."""
 
@@ -597,13 +629,6 @@ def generate_session(config: Path, allow_uncommitted: bool = False) -> Path:
         n_jobs=int(cfg["mearec"]["n_jobs"]),
     )
     timings["gen_recordings_s"] = time.perf_counter() - t0
-    stage = recgen.stage_start_s
-    timings["mearec_stages_s"] = {
-        "setup": stage["templates"],
-        "templates": stage["convolution"] - stage["templates"],
-        "convolution": stage["noise"] - stage["convolution"],
-        "noise": timings["gen_recordings_s"] - stage["noise"],
-    }
     peak_after_mearec_mb = provenance.peak_rss_mb()
     n_jitters = int(recgen.info["templates"]["n_jitters"])
     n_samples = recgen.recordings.shape[0]
@@ -625,6 +650,9 @@ def generate_session(config: Path, allow_uncommitted: bool = False) -> Path:
     )
     timings["delay_and_write_s"] = time.perf_counter() - t0
     _log(f"NWB written in {timings['delay_and_write_s']:.1f} s; {reader.n_clipped} samples clipped")
+    timings["mearec_stages_s"] = mearec_stage_seconds(
+        recgen.stage_start_s, timings["gen_recordings_s"]
+    )
     mearec_info = {
         "recordings": {k: _plain(v) for k, v in recgen.info["recordings"].items()},
         "templates": {k: _plain(v) for k, v in recgen.info["templates"].items()},
@@ -770,13 +798,19 @@ def extrapolate(
     fixed, template preparation scales with units, convolution with duration x units (spikes), noise with
     duration; the ADC delay and write stage scales with duration. The full shank's unit count is the sorted units
     only; the unsorted population is not sized yet. Memory is ``single_chunk_ram_gb`` at the full size, with its
-    value at this run's size given next to the measured peak to check it.
+    value at this run's size given next to the measured peak to check it. ``gen_recordings_s`` is None when a
+    MEArec stage time is (``mearec_stage_seconds``).
     """
     n_full = int(round(FULL_DURATION_S * fs))
     d, u = n_full / n_samples, n_units_full / n_units
     stage = timings["mearec_stages_s"]
     gen = (
-        stage["setup"] + stage["templates"] * u + stage["convolution"] * d * u + stage["noise"] * d
+        None
+        if None in stage.values()
+        else stage["setup"]
+        + stage["templates"] * u
+        + stage["convolution"] * d * u
+        + stage["noise"] * d
     )
     gb = 1e-9
     return {
