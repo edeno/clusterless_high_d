@@ -19,7 +19,6 @@ from clusterless_high_d.comparison.depth_and_hash import (
     map_agreement_by_depth,
     match_to_sorted_units,
     near_sorted_detection,
-    pair_detections_to_planted,
     spike_information_bits,
     training_occupancy,
 )
@@ -101,16 +100,6 @@ def test_hash_share_on_simulated_spikes(place_and_flat_spikes):
     expected = (p * np.log2(p / p.sum(1, keepdims=True) / p.sum(0, keepdims=True))).sum()
     mean, error, _, _ = share["sorted"]
     assert abs(mean - expected) < 3 * error  # target
-
-
-def test_pair_detections_to_planted_gives_each_planted_spike_one_detection():
-    planted = np.array([1.0, 2.0, 3.0, 3.0002])
-    # 1.0: a main detection and an earlier double; 2.0: none in reach; 3.0 and 3.0002 claim the
-    # same detection; 5.0 is unexplained
-    detections = np.array([0.9997, 1.00003, 2.0007, 3.0001, 5.0])
-    paired, near = pair_detections_to_planted(detections, planted, tolerance_s=5e-4)
-    np.testing.assert_array_equal(paired, [False, True, False, True, False])
-    np.testing.assert_array_equal(near, [True, True, False, True, False])
 
 
 def test_information_table_reports_empty_groups_without_rates():

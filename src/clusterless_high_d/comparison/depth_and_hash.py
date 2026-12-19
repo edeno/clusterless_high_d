@@ -6,7 +6,7 @@ Hash and sorted spikes
     held-out spike's identity information about the animal's position, and :func:`information_rate` sums
     it over a group of running spikes; :func:`information_table` gives it for the sorted, hash and
     amplitude groups, and :func:`hash_information_share` the hash's share of the total. On a simulated
-    recording, :func:`pair_detections_to_planted` gives the true labels.
+    recording, ``mearec_sim.truth.pair_detections_to_planted`` gives the true labels.
 Depth
     :func:`group_evidence` sums identity evidence per time bin for groups of spikes (by amplitude and
     depth, :func:`amplitude_depth_groups`); :func:`information_by_depth` decodes the held-out span with
@@ -99,41 +99,6 @@ def match_to_sorted_units(
         label[near[closer]] = unit
         best[near[closer]] = gap[closer]
     return label
-
-
-def pair_detections_to_planted(
-    detection_time: ArrayLike, planted_time: ArrayLike, tolerance_s: float
-) -> tuple[NDArray[np.bool_], NDArray[np.bool_]]:
-    """Which detections are a planted spike's own detection, and which are within reach of one.
-
-    Each planted spike claims its nearest detection within ``tolerance_s``, so a planted spike
-    accounts for at most one detection; several planted spikes may claim the same one. A detection
-    within reach that no planted spike claims is a second detection of a planted spike.
-
-    Parameters
-    ----------
-    detection_time : ArrayLike, shape (n_detections,)
-        Sorted, seconds.
-    planted_time : ArrayLike, shape (n_planted,)
-        Planted spike times of all units, seconds.
-    tolerance_s : float
-
-    Returns
-    -------
-    paired : NDArray of bool, shape (n_detections,)
-    within_reach : NDArray of bool, shape (n_detections,)
-        A planted spike lies within ``tolerance_s``; implied by ``paired``.
-    """
-    time = np.asarray(detection_time, float)
-    planted = np.sort(np.asarray(planted_time, float))
-    after = np.clip(np.searchsorted(time, planted), 1, len(time) - 1)
-    before = after - 1
-    nearest = np.where(abs(time[after] - planted) < abs(planted - time[before]), after, before)
-    paired = np.zeros(len(time), bool)
-    paired[nearest[abs(time[nearest] - planted) <= tolerance_s]] = True
-    after = np.clip(np.searchsorted(planted, time), 1, len(planted) - 1)
-    gap = np.minimum(abs(planted[after] - time), abs(time - planted[after - 1]))
-    return paired, gap <= tolerance_s
 
 
 def near_sorted_detection(

@@ -15,11 +15,13 @@ does. RUN_DIR holds the simulation's NWB, whose ``units`` table is the planted t
 ``evidence_check``   the package-formula evidence summed per bin plus the count term against the package's
                      likelihood of the held-out run (largest per-bin deviation from a constant).
 ``dependence``       :func:`comparison.evidence_weight.dependence_table` of held-out running spikes, seed 0.
-``truth_labels``     shares of detections paired one-to-one with a planted spike within 0.5 ms
-                     (:func:`comparison.depth_and_hash.pair_detections_to_planted`), second detections of a
-                     planted spike, and detections with no planted spike in reach.
+``truth_labels``     shares of detections that are a planted spike's own detection (within 0.5 ms and
+                     ``mearec_sim.truth.TRUTH_RADIUS_UM`` of the unit's peak contact,
+                     :func:`mearec_sim.truth.pair_detections_to_planted`; every planted unit of the NWB, sorted
+                     and unsorted), of those the unsorted units', second detections of a planted spike, and
+                     detections with no planted spike in reach.
 ``hash``             per label, the information table of ``public/shank/hash_info.py`` and the hash share:
-                     ``truth`` = paired with a planted spike, ``matched`` = the real data's rule
+                     ``truth`` = the own detection of a planted sorted unit's spike, ``matched`` = the real data's rule
                      (:func:`comparison.depth_and_hash.match_to_sorted_units`).
 ``depth``            decodes with parts of the shank left out (clusterless, and the matched units with true
                      identities fitted with ``sorted_spikes_kde`` on the same training bins), each depth
@@ -38,7 +40,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).parent))
 
 from decode_sim_truth import read_session  # noqa: E402
-from sim_truth_report import TOL_S, _count_within  # noqa: E402
+from sim_truth_report import TOL_S  # noqa: E402
 
 from clusterless_high_d.comparison.candidates import parse_candidate  # noqa: E402
 from clusterless_high_d.comparison.data import HeldOutSplit, load_recording, on_grid  # noqa: E402
@@ -52,7 +54,6 @@ from clusterless_high_d.comparison.depth_and_hash import (  # noqa: E402
     map_agreement_by_depth,
     match_to_sorted_units,
     near_sorted_detection,
-    pair_detections_to_planted,
     spike_information_bits,
     training_occupancy,
 )
@@ -68,6 +69,11 @@ from clusterless_high_d.comparison.loop import fit_position_classifier  # noqa: 
 from clusterless_high_d.comparison.metrics import env_coordinates  # noqa: E402
 from clusterless_high_d.comparison.provenance import algorithm_seeds, run_provenance  # noqa: E402
 from clusterless_high_d.mearec_sim.provenance import file_digest  # noqa: E402
+from clusterless_high_d.mearec_sim.truth import (  # noqa: E402
+    TRUTH_RADIUS_UM,
+    pair_detections_to_planted,
+    read_planted,
+)
 
 RUN_SPEED = 4.0
 MIN_UNIT_SPIKES = 50
@@ -194,16 +200,23 @@ def main() -> None:
     units, _, _, _, _, _, truth_inputs = read_session(args.run_dir)
     half = recording.bin_seconds / 2
     window = (recording.time[0] - half, recording.time[-1] + half)
-    planted = np.sort(np.concatenate(units))
-    is_truth, in_reach = pair_detections_to_planted(t, planted, TOL_S)
+    planted = read_planted(Path(truth_inputs["nwb_path"]))
+    claimed_by, in_reach = pair_detections_to_planted(
+        t, depth, planted.time, planted.depth_um, TOL_S
+    )
+    paired = claimed_by >= 0
+    is_truth = paired & planted.is_sorted[claimed_by]
     truth_labels = {
         "tolerance_s": TOL_S,
-        "paired": float(is_truth.mean()),
-        "second_detection": float((in_reach & ~is_truth).mean()),
+        "radius_um": TRUTH_RADIUS_UM,
+        "n_planted_units": {
+            "sorted": int((planted.unit_kind == "sorted").sum()),
+            "unsorted": int((planted.unit_kind == "unsorted").sum()),
+        },
+        "paired": float(paired.mean()),
+        "paired_with_unsorted_unit": float((paired & ~is_truth).mean()),
+        "second_detection": float((in_reach & ~paired).mean()),
         "no_planted_spike": float((~in_reach).mean()),
-        "any_planted_spike_within_tolerance": float(
-            (_count_within(planted, t, -TOL_S, TOL_S) > 0).mean()
-        ),
     }
     match_file = args.extraction_dir / "unit_match_by_channel.json"
     matched_units = json.loads(match_file.read_text())["units"]

@@ -73,6 +73,7 @@ def toy_run(tmp_path):
         f["units/id"] = ids
         f["units/spike_times"] = np.concatenate(spikes)
         f["units/spike_times_index"] = np.cumsum([len(s) for s in spikes])
+        f["units/peak_y_um"] = np.array([1000.0, 1000.0])
     unit = lambda i, y, amp: {  # noqa: E731
         "unit_id": i,
         "peak_y_um": y,
@@ -104,7 +105,14 @@ def toy_run(tmp_path):
     )
     (tmp_path / "real_work").mkdir()
     _write_det(tmp_path / "real_work" / "sg4_det.npz", REAL, [[0, 1000], [0, 1020], [0, 3000]])
-    np.savez(run / "cache_thr60.npz", sort_groups=np.array([1]), times_0=np.array(CLIPS))
+    np.savez(
+        run / "cache_thr60.npz",
+        sort_groups=np.array([1]),
+        times_0=np.array(CLIPS),
+        channel_ids_0=CHANNEL_IDS,
+        contact_locations_0=np.array([[0, 1000], [0, 1020]], float),
+        peak_channel_id_0=np.array([100, 100, 100, 101, 100]),
+    )
     row = lambda u, n, **kw: {"unit": u, "n_spikes": n, **kw}  # noqa: E731
     (run / "compare_sorted.json").write_text(
         json.dumps({"units": [row(0, 4, found_low=0.5), row(1, 2, found_low=1.0)]})
@@ -251,11 +259,11 @@ def test_rates_excludes_detections_outside_the_window_and_depth_range(tmp_path):
 
 def test_attribute_matches_the_isolated_same_channel_count(toy_run):
     """The attribution's isolated duplicates equal double_detections' count, and are grouped by template."""
+    from clusterless_high_d.mearec_sim.truth import read_planted
+
     module = _load_duplicate_script()
-    ids = np.array([7, 9])
-    planted = np.concatenate([UNIT_SPIKES[i] for i in ids])
-    unit_of_spike = np.concatenate([np.full(len(UNIT_SPIKES[i]), i) for i in ids])
-    result = module.attribute(toy_run, planted, unit_of_spike, (0.0, 6.0), {7: 25, 9: 3})
+    nwb = yaml.safe_load((toy_run / "spec.yaml").read_text())["recording"]["raw_nwb"]
+    result = module.attribute(toy_run, read_planted(nwb), (0.0, 6.0), {7: 25, 9: 3})
     counted = _load_script().build_report(toy_run)["double_detections"]["same_channel_isolated"]
     assert result["isolated_duplicates"] == counted == 1
     assert (
@@ -271,3 +279,87 @@ def test_attribute_matches_the_isolated_same_channel_count(toy_run):
         "isolated_spikes": 3,
         "per_spike": 1 / 3,
     }
+
+
+def _planted(spikes, depths, kinds=None):
+    from clusterless_high_d.mearec_sim.truth import planted_spikes
+
+    return planted_spikes(
+        [np.array(s, float) for s in spikes],
+        np.arange(len(spikes)),
+        kinds or ["sorted"] * len(spikes),
+        depths,
+    )
+
+
+def test_a_distant_unit_neither_breaks_isolation_nor_adds_doubles():
+    """Unit 1 at 3,000 um fires 0.4 ms after unit 0's spike at 4.0, which has a same-channel double at 1,000 um."""
+    module = _load_script()
+    streams = {1: (np.array([4.0, 4.0002]), np.array([101, 101]), np.array([1000.0, 1000.0]))}
+    planted = _planted([[4.0], [4.0004]], [1000.0, 3000.0])
+    doubles = module.double_detections(streams, planted, (0.0, 6.0))
+    assert (doubles["same_channel"], doubles["same_channel_isolated"]) == (1, 1)
+    near = _planted([[4.0], [4.0004]], [1000.0, 1050.0])  # the same spike 50 um away is a neighbour
+    doubles = module.double_detections(streams, near, (0.0, 6.0))
+    assert (doubles["same_channel"], doubles["same_channel_isolated"]) == (2, 0)
+
+
+def test_a_spike_doubled_on_two_streams_counts_once():
+    module = _load_script()
+    pair = (np.array([4.0, 4.0002]), np.array([101, 101]), np.array([1000.0, 1000.0]))
+    streams = {1: pair, 2: (pair[0], np.array([102, 102]), np.array([1000.0, 1000.0]))}
+    doubles = module.double_detections(streams, _planted([[4.0]], [1000.0]), (0.0, 6.0))
+    assert doubles["same_channel"] == doubles["same_channel_isolated"] == 1
+    assert [r["same_channel"] for r in doubles["per_stream"].values()] == [1, 1]
+
+
+def test_clip_overlap_counts_another_spike_when_the_own_one_is_just_past_the_clip():
+    """The own spike (nearest, 13.5 samples after) is outside the clip; another unit's at -13.9 is inside it."""
+    module = _load_script()
+    clip = (np.array([10.0]), np.array([1000.0]))
+    planted = _planted([[10.0 + 13.5 / FS], [10.0 - 13.9 / FS]], [1000.0, 1000.0])
+    overlap = module.clip_overlap({1: clip}, planted, FS)
+    assert overlap["fraction_with_other_planted_spike"] == 1.0
+    distant = _planted([[10.0 + 13.5 / FS], [10.0 - 13.9 / FS]], [1000.0, 2000.0])
+    assert module.clip_overlap({1: clip}, distant, FS)["fraction_with_other_planted_spike"] == 0.0
+
+
+def test_clip_overlap_with_no_planted_spikes():
+    overlap = _load_script().clip_overlap(
+        {1: (np.array([1.0, 1.0001]), np.array([1000.0, 1000.0]))}, _planted([], []), FS
+    )
+    assert overlap["fraction_with_other_planted_spike"] == 0.0
+    assert overlap["fraction_with_other_detection_same_stream"] == 1.0
+
+
+def test_unsorted_units_count_as_planted_neighbours(toy_run):
+    """An unsorted unit firing next to the isolated spike at 4.0 makes it not isolated."""
+    spec = yaml.safe_load((toy_run / "spec.yaml").read_text())
+    with h5py.File(spec["recording"]["raw_nwb"], "a") as f:
+        table = "processing/ground_truth/unsorted_units"
+        f[f"{table}/id"] = np.array([50])
+        f[f"{table}/spike_times"] = np.array([4.0008])
+        f[f"{table}/spike_times_index"] = np.array([1])
+        f[f"{table}/peak_y_um"] = np.array([1010.0])
+    doubles = _load_script().build_report(toy_run)["double_detections"]
+    assert doubles["same_channel_isolated"] == 0
+
+
+def test_template_lobes_finds_a_second_trough_on_the_peak_channel():
+    """A second negative lobe 0.25 ms after the trough is a local minimum in the window; one trough alone has none."""
+    module = _load_duplicate_script()
+    t = np.arange(90) / FS
+
+    def bump(centre_s, width_s):
+        return np.exp(-0.5 * ((t - centre_s) / width_s) ** 2)
+
+    templates = np.zeros((2, 3, 90))
+    templates[:, 0] = -20 * bump(1e-3, 1e-4)
+    templates[:, 2] = 10 * bump(1e-3, 1e-4)
+    templates[:, 1] = -100 * bump(1e-3, 1e-4)
+    templates[0, 1] -= 40 * bump(1.25e-3, 5e-5)
+    two, one = module.template_lobes(templates, [0, 1], FS)
+    assert two["peak_channel"] == one["peak_channel"] == 1
+    (minimum,) = two["local_minima_in_window"]
+    assert abs(minimum["ms_after_trough"] - 0.25) <= 1e3 / FS  # within one sample
+    assert one["local_minima_in_window"] == []

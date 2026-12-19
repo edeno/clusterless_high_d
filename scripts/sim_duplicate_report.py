@@ -10,9 +10,10 @@ firing within 0.5 ms, so the real rate is an upper bound on the detector's own d
                 ``detection_multiplicity``): detections kept, same-channel pairs (consecutive detections on one
                 peak channel of one stream within 0.5 ms), pairs per 1,000 detections, the gap distribution in
                 0.1 ms bins, and the median ratio of the second to the first peak's absolute amplitude.
-``attribution`` the isolated planted spikes (no other planted spike within 1 ms) that have a same-channel pair
-                within 0.5 ms on a stream, grouped by planted unit and by ``match.template_index``: share of the
-                duplicates of the top templates, duplicates per isolated spike for each template.
+``attribution`` the isolated planted spikes (no other planted spike within 1 ms and ``TRUTH_RADIUS_UM``) that have
+                a same-channel pair within 0.5 ms and the radius on a stream, grouped by planted unit (sorted and
+                unsorted) and by ``match.template_index``: share of the duplicates of the top templates, duplicates
+                per isolated spike for each template.
 ``templates``   the worst templates' derived waveform on its peak channel after the extraction's band-pass
                 (5th-order Butterworth, ``sosfiltfilt``): trough, and the most negative value 0.13-0.40 ms after it.
 """
@@ -34,6 +35,8 @@ from sim_truth_report import (
     load_stream,
     same_channel_duplicates,
 )
+
+from clusterless_high_d.mearec_sim.truth import PlantedSpikes, read_planted
 
 GAP_EDGES_MS = np.arange(0.0, 0.6, 0.1)
 
@@ -75,7 +78,7 @@ def rates(
     gaps, ratios = [], []
     per_stream = {}
     for path in sorted(Path(work_dir).glob("sg*_det.npz")):
-        t, c, a = load_stream(path, window, y_range)
+        t, c, a, _ = load_stream(path, window, y_range)
         if len(t) == 0:
             continue
         _, _, gap, ratio = same_channel_pairs(t, c, a)
@@ -106,21 +109,24 @@ def rates(
 
 def attribute(
     run_dir: Path,
-    planted: np.ndarray,
-    planted_unit: np.ndarray,
+    planted: PlantedSpikes,
     window: tuple[float, float],
     template_of_unit: dict[int, int],
 ) -> dict[str, Any]:
-    """Isolated planted spikes with a same-channel pair within 0.5 ms, by unit and by template."""
-    order = np.argsort(planted)
-    planted, planted_unit = planted[order], planted_unit[order]
+    """Isolated planted spikes with a same-channel pair within 0.5 ms, by unit and by template.
+
+    ``template_of_unit`` maps each planted unit id to its ``match.template_index``.
+    """
     inside, isolated = isolated_in_window(planted, window)
     spikes = np.flatnonzero(inside)
-    dup = np.zeros(len(planted), bool)
+    dup = np.zeros(len(planted.time), bool)
     for path in sorted((run_dir / "work").glob("sg*_det.npz")):
-        t, c, _ = load_stream(path)
-        dup[spikes] |= same_channel_duplicates(t, c, planted[spikes])[0]
+        t, c, _, y = load_stream(path)
+        dup[spikes] |= same_channel_duplicates(
+            t, c, y, planted.time[spikes], planted.depth_um[spikes]
+        )[0]
     dup &= isolated
+    planted_unit = planted.unit_id[planted.unit]
     units = np.unique(planted_unit)
     by_unit = {
         int(u): (
@@ -221,15 +227,12 @@ def main() -> None:
     y_range = tuple(manifest["config"]["y_range_um"])
     real_work = Path(manifest["config"]["inputs"]["extraction_work_dir"])
 
-    with h5py.File(nwb, "r") as f:
-        ids = f["units/id"][:]
-        flat = f["units/spike_times"][:]
-        stop = f["units/spike_times_index"][:].astype(int)
-    unit_of_spike = np.repeat(ids, np.diff(np.r_[0, stop]))
+    planted = read_planted(nwb)
     manifest_units = list(manifest["units"])
     manifest_row = {int(u["unit_id"]): k for k, u in enumerate(manifest_units)}
     template_of_unit = {
-        int(u): int(manifest_units[manifest_row[int(u)]]["match"]["template_index"]) for u in ids
+        int(u): int(manifest_units[manifest_row[int(u)]]["match"]["template_index"])
+        for u in planted.unit_id
     }
 
     result: dict[str, Any] = {
@@ -244,7 +247,7 @@ def main() -> None:
             "simulated": rates(run_dir / "work", window, y_range),
             "real": rates(real_work, window, y_range),
         },
-        "attribution": attribute(run_dir, flat, unit_of_spike, window, template_of_unit),
+        "attribution": attribute(run_dir, planted, window, template_of_unit),
     }
     derived = Path(manifest["outputs"]["derived_templates"])
     with h5py.File(derived, "r") as f:
