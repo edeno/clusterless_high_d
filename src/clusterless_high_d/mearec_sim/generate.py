@@ -346,9 +346,10 @@ def real_noise_sd_uv(work_dir: Path, y_range_um: tuple[float, float]) -> dict[st
     Returns
     -------
     dict
-        ``median_sd_uv`` over channels and ``per_channel_sd_uv`` keyed by hardware channel.
+        ``median_sd_uv`` over channels, ``per_channel_sd_uv`` keyed by hardware channel, and ``input_sha256``:
+        file name to SHA-256 of each ``sg*_det.npz`` that has a channel in the range.
     """
-    per_channel = {}
+    per_channel, digests = {}, {}
     for det in sorted(Path(work_dir).glob("sg*_det.npz")):
         with np.load(det) as z:
             y = z["channel_locations"][:, 1]
@@ -356,11 +357,14 @@ def real_noise_sd_uv(work_dir: Path, y_range_um: tuple[float, float]) -> dict[st
             ids = z["channel_ids"]
         keep = (y >= y_range_um[0]) & (y < y_range_um[1])
         per_channel.update({int(c): float(v) for c, v in zip(ids[keep], sd[keep], strict=True)})
+        if keep.any():
+            digests[det.name] = provenance.file_digest(det)
     if not per_channel:
         raise ValueError(f"no channel of {work_dir}/sg*_det.npz has y in {y_range_um}")
     return {
         "median_sd_uv": float(np.median(list(per_channel.values()))),
         "per_channel_sd_uv": per_channel,
+        "input_sha256": digests,
     }
 
 
@@ -455,14 +459,24 @@ def _large_folder(output: dict) -> tuple[Path, float | None]:
     return Path(output["large_folder_fallback"]), speed
 
 
-def generate_session(config: Path) -> Path:
+def generate_session(config: Path, allow_uncommitted: bool = False) -> Path:
     """Simulate the session a config describes (module docstring) and return the NWB file's path.
 
     Writes ``output.folder``/config.yaml (a copy), fields.npz (each unit's place field) and manifest.json
-    (versions, seeds, input digests, git state, config, noise calibration, per-unit table, clipping, timings,
-    peak memory and the extrapolation to the full session), and the NWB file under the large folder.
+    (versions, seeds, input digests, git state, host, config, noise calibration, per-unit table, clipping,
+    timings, peak memory and the extrapolation to the full session), and the NWB file under the large folder.
+
+    Parameters
+    ----------
+    config : Path
+    allow_uncommitted : bool, optional
+        Run although this package (``clusterless_high_d.mearec_sim``) has uncommitted changes; without it the
+        run is refused before any work (``provenance.require_committed``). The manifest's ``git`` records the
+        changed paths and the diff's digest either way.
     """
     import MEArec
+
+    provenance.require_committed(Path(__file__).parent, allow=allow_uncommitted)
 
     from clusterless_high_d.mearec_sim.nwb import BUFFER_SAMPLES, write_simulated_nwb
 
@@ -556,6 +570,7 @@ def generate_session(config: Path) -> Path:
             "target_per_channel_sd_uv": target["per_channel_sd_uv"],
             "estimator": NOISE_ESTIMATOR,
             "estimator_input": str(Path(cfg["inputs"]["extraction_work_dir"]).resolve()),
+            "estimator_input_sha256": target["input_sha256"],
             "gain": gain,
             "gain_measured_at_uv": probe_sigma,
             "mearec_noise_level_uv": noise_level,
@@ -639,7 +654,7 @@ def generate_session(config: Path) -> Path:
         "layer": cfg["layer"],
         "config": cfg,
         "config_sha256": provenance.file_digest(out / "config.yaml"),
-        "git": provenance.git_state(Path(__file__)),
+        "git": provenance.git_state(Path(__file__)) | {"uncommitted_allowed": allow_uncommitted},
         "versions": provenance.package_versions(PACKAGES),
         "seeds": {
             **{k: v for k, v in seeds.items() if k != "ours"},
@@ -686,6 +701,7 @@ def generate_session(config: Path) -> Path:
             "mearec_tmp_folder": str(tmp_folder.resolve()),
         },
         "host": socket.gethostname(),
+        "host_resources": provenance.host_resources(),
         "large_folder_write_speed_mb_s": write_speed,
         "mearec": mearec_info,
         "mearec_l0_settings": L0_RECORDINGS,

@@ -286,10 +286,16 @@ def two_runs(mearec, tmp_path_factory):
 
     window, y_range = (0.0, 2.0), (1000.0, 1320.0)  # the animal runs throughout 0-2 s
     folder = tmp_path_factory.mktemp("same_seeds")
-    first = generate_session(_config(folder / "a", window_s=window, y_range_um=y_range))
-    second = generate_session(_config(folder / "b", window_s=window, y_range_um=y_range))
+    # the tests run on working trees; the manifest records the changes
+    first = generate_session(
+        _config(folder / "a", window_s=window, y_range_um=y_range), allow_uncommitted=True
+    )
+    second = generate_session(
+        _config(folder / "b", window_s=window, y_range_um=y_range), allow_uncommitted=True
+    )
     other = generate_session(
-        _config(folder / "c", window_s=window, y_range_um=y_range, noise_seed=40)
+        _config(folder / "c", window_s=window, y_range_um=y_range, noise_seed=40),
+        allow_uncommitted=True,
     )
     return first, second, other
 
@@ -370,7 +376,9 @@ def test_spikes_and_position_share_one_clock(mearec, tmp_path):
     from clusterless_high_d.mearec_sim.generate import generate_session
 
     window = (300.0, 360.0)
-    nwb = generate_session(_config(tmp_path, window_s=window, y_range_um=(1000.0, 1640.0)))
+    nwb = generate_session(
+        _config(tmp_path, window_s=window, y_range_um=(1000.0, 1640.0)), allow_uncommitted=True
+    )
     fields = np.load(tmp_path / "fields.npz")
     with h5py.File(nwb, "r") as f:
         series = f[POSITION]
