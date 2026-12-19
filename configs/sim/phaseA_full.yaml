@@ -3,7 +3,7 @@
 # blocks; footprints may spill onto neighbouring in-brain contacts), independent place-field Poisson trains on the
 # whole recorded path (0-727.1 s), uncorrelated noise calibrated to the real extraction's noise SD at those depths,
 # MEArec's sub-sample jitter rendered in one chunk, the smoke template library (13 BBP models x 2).
-# Run: scripts/mearec_generate_session.py configs/sim/phaseA.yaml (generation env).
+# Run: scripts/mearec_generate_session.py configs/sim/phaseA_full.yaml (generation env).
 session: gio053_sim_phaseA_full_L0
 layer: L0
 window_s: [0.0, 727.1]
