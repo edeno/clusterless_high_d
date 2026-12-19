@@ -8,7 +8,7 @@ Two decodes of the held-out contiguous fifth FOLD (0-4) of the session in RUN_DI
           the generator drew spikes at a rate raised for its 2 ms refractory period, the oracle does not), at
           the sorted classifier's place bins, smoothed with that classifier's transitions and initial
           conditions as ``comparison.loop.score_loop_fold`` does.
-  sorted  the decode that gave 5.4-5.5 cm on real gio053 (``public/decode/decode_public.py gio053 sorted_kde``,
+  sorted  the recipe of the real gio053 sorted decode (``public/decode/decode_public.py gio053 sorted_kde``,
           which is not imported: it needs a GPU and real paths): ``ContFragSortedSpikesClassifier`` with
           ``sorted_spikes_kde``, 2 ms bins, 3 cm place bins, units with 50+ spikes, encoding on running
           (> 4 cm/s) samples outside the held-out fifth and the tracking samples bracketing it, position gaps
