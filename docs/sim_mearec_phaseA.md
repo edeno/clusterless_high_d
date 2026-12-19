@@ -14,16 +14,18 @@ Paths below use two abbreviations. `SIM` is `/cumulus/edeno/lowocc/benchmark/pub
 1. **The simulation passes its input checks.** The probe, template placement, spike trains, NP1.0 hardware, NWB layout,
    population matching (110 of 110 within limits) and the extraction truth checks (recall, depth, noise) meet their
    targets. Exceptions that are stated rather than hidden: 5 of 109 units measure more than 10% low in amplitude, 11
-   of 64 channels have noise more than 10% off, and the clip overlap is 28% against the real 65%.
+   of 64 channels have noise more than 10% off, and the clip overlap is 8% against the real 65%, whose definition is
+   unknown.
 2. **The decode order holds.** Oracle (true fields) < sorted with true identities < clusterless, in every fold that
    has all three, in both the 180 s and the 727 s session.
 3. **The 180 s error is mostly training length.** The simulation's sorted error falls from 10.4-12.8 cm at 180 s to
    6.8-7.2 cm at 727 s. The real spikes of the same units put through the same sorted recipe at 180 s (folds 0-4: 77.7,
-   26.4, 15.9, 154.1, 10.2 cm) are worse than the simulation (12.79, 11.12, 12.45, 10.36, 11.35 cm) in three folds
-   and close to it in folds 2 and 4. This does not rule out a simulator fault; it shows training length is enough to
-   explain the size of the errors.
+   26.4, 15.9, 154.1, 10.2 cm) are worse than the simulation (12.79, 11.12, 12.45, 10.36, 11.35 cm) in four folds:
+   by 15 to 144 cm in folds 0, 1 and 3 and by 3.5 cm in fold 2. Only fold 4 is close (10.2 vs 11.35 cm). This does
+   not rule out a simulator fault; it shows training length is enough to explain the size of the errors.
 4. **At 727 s the simulated sorted error matches the real error on the same units, on folds 2 and 3 only.** On folds
-   2 and 3 the sorted error is within 0.2 cm of the real decode on the same 110 unit ids (7.04 vs 6.98 and 6.84 vs 6.99 cm). On folds 0, 1 and 4 the real error is 1.2 to 16 cm
+   2 and 3 the sorted error is within 0.2 cm of the real decode on the same 110 unit ids (7.06 vs 6.98 and 6.84 vs 6.99
+   cm, both on the contiguous fifths). On folds 0, 1 and 4 the real error is 1.2 to 16 cm
    worse than the simulation's, and the simulation does not reproduce the real fold-0 outlier. The real session with
    all 398 units is about 1.6 cm better than with the
    same 110, so unit count is part of the sorted error and is not a simulator defect.
@@ -48,7 +50,9 @@ Committed inputs: `configs/sim/phaseA.yaml` and `configs/sim_specs/phaseA.yaml` 
 `configs/sim/phaseA_full.yaml`, `configs/sim_specs/phaseA_full.yaml` and the registry entries `sim_phaseA_full` and
 `sim_phaseA_full_whole_shank` in `configs/comparison_datasets.yaml` (727 s). The RUN_REPORT commands passed the
 727 s registry as `--registry SIM/phaseA_full/registry.yaml` under the names `sim_phaseA` and
-`sim_phaseA_whole_shank`; in the repo the same entries are named `sim_phaseA_full[_whole_shank]`. The 727 s run's
+`sim_phaseA_whole_shank`; in the repo the same entries are named `sim_phaseA_full[_whole_shank]`.
+`configs/sim/phaseA_full.yaml` differs from the run's copy (`SIM/phaseA_full/config.yaml`, whose SHA-256 the manifest
+records) only in its comment line 6, which named `configs/sim/phaseA.yaml` and now names itself. The 727 s run's
 generation manifest records git 0460938 with uncommitted changes (Task 8's edits under `comparison/`, which the
 generator does not read).
 
@@ -107,8 +111,11 @@ not byte-reproducible (pynwb object ids), so reproducibility is compared on data
 
 ### Extraction truth checks (Task 6, `SDD/task-6-report.md`; `SIM/data/gio053_sim_phaseA_L0/truth.json`, `SIM/data/gio053_sim_phaseA_full_L0/truth.json`)
 
-The extraction ran unchanged on the simulated NWB. Both rows come from the two `truth.json` files and
-`SIM/phaseA_full/RUN_REPORT.md`, section (a).
+The extraction ran unchanged on the simulated NWB. Both columns come from the two `truth.json` files and
+`SIM/phaseA_full/RUN_REPORT.md`, section (a). The final fix wave rewrote both `truth.json` files with the
+depth-local truth matching (planted spikes and detections count as near only within 100 um of the unit's peak
+contact); RUN_REPORT's doubles and clip-overlap rows predate it, and the earlier files are kept beside them as
+`truth.pre_fixwave.json`.
 
 | check | target | 180 s | 727 s |
 |---|---|---|---|
@@ -120,19 +127,30 @@ The extraction ran unchanged on the simulated NWB. Both rows come from the two `
 | noise SD, median measured / target | within 10% | 11.65 / 11.48 uV (+1.5%); 12 of 64 channels outside 10% | 11.64 / 11.48 uV (+1.4%); 11 of 64 outside 10% (max +16.5%) |
 | same-channel pairs per 1,000 detections, simulated vs real, same window and depth | measurement only | 18.8 vs 22.8 | 19.9 vs 25.6 |
 | detections followed by another within 0.5 ms (any channel), simulated vs real | measurement only | 24.8% vs 46.8% | 24.8% vs 49.2% |
-| clip overlap, other planted spike in the clip / other detection on the same stream | real 65% | 27.9% / 44.6% | 27.9% / 44.4% |
+| clip overlap within 100 um of the clip's peak contact, other planted spike in the clip / other detection on the same stream | real 65% | 8.4% / 40.4% | 8.4% / 40.2% |
 
 Notes on the rows that miss or are not pass/fail:
 
-- The five units below -10% in amplitude (727 s: units 215, 248, 256, 259, 403) are all low-amplitude and measure low;
-  the cause (band-pass attenuation) was not investigated.
+- The five units below -10% in amplitude (727 s: units 215, 248, 256, 259, 403) are all low-amplitude and measure low.
+  The cause of the -3.3% median bias is unknown. It cannot be band-pass attenuation: the library amplitudes are already
+  measured after the extraction's band-pass (ruling R1). The 64-contact median reference (next note) is one
+  hypothesis, untested.
+- The 2-block extraction changes two rules of the real pipeline. (1) The `streams_median` reference
+  (`resolve_public.py`, the `streams_median` branch; pinned by `test_nwb.py`) is the median of the kept stream
+  contacts, which here are the 64 contacts at 1000-1640 um, against 319 on the real session. Its effect is not
+  measured. (2) The coincidence filter removes chains of detections within 40 us that span more than 33% of the
+  streams: 4 or more of the real session's 10, but both of the simulation's 2. At 727 s it removed 7,136 of the
+  339,941 block detections in the window (2.1%; 1,788 of 85,134 at 180 s), as many as there are 40 us chains spanning
+  both streams (my recount from `work/sg*_det.npz`), and the whole-shank cache dropped 6,968 of 340,201 detections as
+  probe-wide (2.0%). The real whole-shank cache drops 610 of 3,728,619 (0.016%, Task 7 report).
 - Low-amplitude units drive the all-units recall: units of 0-60 uV recall 58.6% and 60-80 uV 79.1% at 180 s.
 - Same-channel doubles are a measurement with no pass or fail (ruling R15). The real rate includes two neurons firing
   within 0.5 ms (second-to-first amplitude ratio 1.07 real vs 0.67 simulated), so it is an upper bound on the
-  detector's own doubles. At 180 s, 63.3% of the 615 isolated same-channel duplicates come from template 25
-  (`truth.json`, `same_channel_duplicates.attribution`).
-- The clip-overlap target of 65% has no stated definition in the plan, and the two simulated definitions (27.9%, 44.6%)
-  both fall below it. This is open (Task 6 report).
+  detector's own doubles. At 180 s, 60.8% of the 1,139 isolated same-channel duplicates come from template 25
+  (`truth.json`, `same_channel_duplicates.attribution`; 1,909 duplicated planted spikes in all, of 78,461).
+- The clip-overlap target of 65% has no stated definition in the plan, and the two simulated definitions (8.4%, 40.4%)
+  both fall below it. This is open (Task 6 report). Before the depth gate, which counted planted spikes anywhere on
+  the 640 um and other detections anywhere on the 320 um stream, they were 27.9% and 44.6%.
 
 ### Whole-shank cache reproduces the real one (Task 7, `SDD/task-7-report.md`)
 
@@ -191,8 +209,13 @@ under the same limit decodes worse than the simulation, so the 10-13 cm is set b
 
 Loop-distance median / p75, cm, five folds, 2 ms bins, speed above 4 cm/s, contiguous fifths
 (`SIM/phaseA_full/RUN_REPORT.md` section (b); files `SIM/phaseA_full/truth_decodes/fold*.json` and
-`SIM/phaseA_full/real_control/{same,all}_fold*.json`). Oracle and simulated sorted use the 109 units with 50+ spikes;
-real "same" is the 110 unit ids of the simulation; real "all" is 398 units.
+`SIM/phaseA_full/real_control_repo/{same,all}_fold*.json`). Oracle and simulated sorted use the 109 units with 50+
+spikes; real "same" is the 110 unit ids of the simulation; real "all" is 398 units. The real columns come from
+`scripts/decode_sim_truth.py SIM/phaseA_full FOLD OUT --real-spikes {same,all}`, which takes the spikes from
+`/cumulus/edeno/lowocc/benchmark/public/decode/units_gio053.npz` (SHA-256 recorded in each JSON) and moves them by the config's `window_s[0]` (0 s
+here). It reproduces the earlier scratch-script results in `SIM/phaseA_full/real_control/` exactly: the same decoded
+positions in every bin of all ten runs. The 180 s real control (`SIM/scratch/matched/`) still comes from the scratch
+script.
 
 | fold | oracle | simulated sorted | real, same 110 | real, all 398 | chance (loop) | `decode_public` real (linear) |
 |---|---|---|---|---|---|---|
@@ -238,15 +261,18 @@ therefore defaults to the real formula (`--background none`) and records the cho
 The evidence formula with the package background (`--background package`) is also stored. It changes the independent
 and model rows slightly and the matched hash share from 0.630 to 0.619 (`SIM/data/gio053_sim_phaseA_L0/diagnostics/phaseA_f2.json` and `phaseA_f2_package.json`).
 
-**Hash share.** With one-to-one pairing of detections to planted spikes, 18.1% of detections are second detections of a
-planted spike, 81.5% pair one-to-one, and 0.36% have no planted spike (`phaseA_f2.json`, `truth_labels`). The
-simulated hash share is 0.552 by truth labels and 0.630 by the real matching rule. Most of the simulation's "hash"
-information comes from the planted neurons' own second detections, not from unsortable neurons. The value is one
-held-out lap (8.5 s of running time, 3,981 running spikes): a ratio of small, nearly cancelling bits-per-second sums
-(all spikes 15.9 bits/s; the sorted 100-150 uV band -15.5 and the 150+ band +17.1). Do not compare it with the real
-0.23 (K1280) or 0.41 (l10). The same one-lap limit makes the by-lap shuffle equal to the independent shuffle. The
-evidence-weight ratio real/independent at 10 ms is 0.36/0.53 = 0.68 in the simulation, against 0.24/0.58 = 0.41 on real
-gio053 as quoted in the Task 8 report. The label pairing has no depth gate (not measured).
+**Hash share.** Each planted spike claims one detection within 0.5 ms and 100 um of its unit's peak contact, the
+one nearest that contact in depth, then in time (`mearec_sim.truth.pair_detections_to_planted`). With that pairing,
+18.0% of detections are second detections of a planted spike, 81.6% are a planted spike's own detection, and 0.45%
+have no planted spike in reach (`phaseA_f2.json`, `truth_labels`). The simulated hash share is 0.620 by truth labels
+and 0.630 by the real matching rule. Most of the simulation's "hash" information comes from the planted neurons' own
+second detections, not from unsortable neurons. The value is one held-out lap (8.5 s of running time, 3,981 running
+spikes): a ratio of small, nearly cancelling bits-per-second sums (all spikes 15.9 bits/s; by truth labels the sorted
+100-150 uV band -16.2 and the 150+ band +16.6). Do not compare it with the real 0.23 (K1280) or 0.41 (l10). The same
+one-lap limit makes the by-lap shuffle equal to the independent shuffle. The evidence-weight ratio real/independent at
+10 ms is 0.36/0.53 = 0.68 in the simulation, against 0.24/0.58 = 0.41 on real gio053 as quoted in the Task 8 report.
+Before the final fix wave the pairing had no depth gate and took the nearest detection in time on any contact; it
+gave 81.5% / 18.1% / 0.36% and a truth hash share of 0.552 (0.552 with the package formula too, now 0.609).
 
 **Provenance of the real "about 20% hash".** It comes from `hash_info_2_1280.log`, the K1280 fit: 34.9 / 151.7 bits/s =
 0.23. The l10 K640 fit (`hash_info_2_640_l10.log`) gives 92.4 / 225.5 = 0.41. The brief for Task 8 named the near fits
@@ -258,8 +284,10 @@ gio053 as quoted in the Task 8 report. The label pairing has no depth gate (not 
 - The simulation has no units or detections at rel_y below 1000 um, so the diagnostics' 0-1 mm depth-band rows are empty.
 - The sorted fit warns about a 401 cm tracking step (the loop wrap); not checked further, likely harmless for a loop
   decode.
-- The oracle uses the stored target rates, not the refractory-compensated rates (largest field 42.6 Hz, a roughly 9%
-  rate difference at its peak bins; Task 5b report).
+- The oracle uses the stored target rates. The generator draws at the refractory-compensated rate rho / (1 - rho
+  tau) and then removes spikes within tau = 2 ms, which brings the rate back to rho (exactly for a constant rate, to
+  first order for a field), so the stored rates are the planted spikes' rates. The roughly 9% difference at the
+  largest field's peak (42.6 Hz, Task 5b report) compares the drawn rate before the removal.
 - Speed and the track graph are borrowed from the real session (position is asserted equal).
 - The simulated NWB position is the real animal's, so the simulation reuses the real path.
 
@@ -389,21 +417,45 @@ to Task 5, about 49 items. The groups and counts below are my own sorting of tho
 | Duplicated code and docstrings | 5 | tile/reshape state logic copied from `score_loop_fold`, duplicated `sys.path` appends, private `_count_within` import, evidence quoted in a docstring (`decode_sim_truth.py:12-13`) |
 | Diagnostics port | 5 | boundary cell pinned at 1e-4 not 1e-5, `-inf` intensity without background, empty-group NaN, one held lap so by-lap equals independent, 401 cm step warning |
 
+The final fix wave closed some of these: `pair_detections_to_planted` with one detection or empty planted spikes,
+`template_lobes` untested and its reliance on caller-sorted spikes, the noise-target input recorded by path only,
+the clip-overlap tolerance wider than the clip, doubles counted once per stream, the private `_count_within`
+import, the evidence quoted in `decode_sim_truth.py`'s docstring, and the `-inf` intensity without background. The
+counts above are from before it.
+
+**Phase B prerequisites from the final whole-branch review.** These are Phase B design work, left for Eric to see
+first, and not implemented:
+
+- **One-to-one template matching.** The matcher can give many units the same template and shift; Phase B needs a
+  one-to-one matcher, a gate on template reuse before any layer is generated, and `footprint_y_um` made a required
+  argument of `match_templates`.
+- **Build seeds and probe name.** Template build seeds are `S + index among --models`, and the NP1.0 probe YAML is
+  written under one name into the MEAutility package folder; parallel builds need per-model seeds and a
+  per-process probe name.
+- **Score the stored fit.** `sim_diagnostics.py` refits the clusterless model on CPU and asserts a CPU backend; Phase
+  B should score the stored GPU fit instead.
+- **Extraction depth range.** Every Phase B extraction runs at depth range 0-3200 um, so the median reference and
+  the coincidence rule are the real session's (section 2, notes).
+
 Items that affect Phase B's design:
 
 1. **Template diversity.** The library must give nearby units distinct footprints; check the reuse statistics
    before generating any layer (Eric's ruling, ledger). All clusterless gaps stay provisional until then.
-2. **Memory and time of one-chunk rendering.** About 170 GB analytic, 184 to 187 GB with measured overhead, at 398 units, set by ruling R8; a failed run writes no
-   manifest because `mearec_stages_s` indexes MEArec print markers and a missing marker raises `KeyError` after the NWB
-   is written (marked FIRST for the final review). Fix this before the long runs.
+2. **Memory and time of one-chunk rendering.** About 170 GB analytic, 184 to 187 GB with measured overhead, at 398
+   units, set by ruling R8. `mearec_stages_s` indexed MEArec's printed stage markers before the NWB was written, so a
+   missing marker raised `KeyError` and lost the whole render, not only the manifest. The final fix wave records a
+   missing stage as null, after the write.
 3. **Seeds.** Template seeds depend on the position among `--models`, so a different model list reshuffles a
-   library. The `templates` and `spiketrains` seeds are recorded but have no effect once selection and generation are
-   bypassed.
+   library (a review prerequisite above). The `templates` and `spiketrains` seeds are recorded but have no effect
+   once selection and generation are bypassed. Generation now refuses uncommitted code under
+   `src/clusterless_high_d/mearec_sim` unless `--allow-uncommitted`, and the manifest records the changed paths, the
+   digest of `git diff HEAD`, the host's CPU count and RAM, and the digests of the noise-target inputs.
 4. **Speed at full size.** `apply_refractory` is a Python loop, and position is read whole; neither matters at 110
    units and 727 s, and both are unmeasured at 398 units.
 5. **Diagnostics need more than one held lap.** The hash share and the evidence-weight rows use one 8.5 s lap, and
    the by-lap shuffle cannot differ from the independent one. Use folds 2 and 3 over the full session at B3.
-6. **Hash and unsorted units.** L0 has none; the unsorted population is unsized and adds 174 MB each in RAM.
+6. **Hash and unsorted units.** L0 has none; the unsorted population is unsized and adds 174 MB each in RAM. The
+   truth matching reads `processing/ground_truth/unsorted_units` when the NWB has it.
 7. **Clusterless coverage.** Folds 0, 1 and 4 were not run; the clusterless fit was one fit per fold with nothing
    tuned.
 8. **Real-recording measurements the checks lean on.** The real clip overlap definition (65%), the amplitude bias of
