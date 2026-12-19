@@ -1,0 +1,34 @@
+# Phase A full length (Eric 2026-12-18): configs/sim/phaseA.yaml over the whole 727.1 s window. Phase A: the basic version of the gio053 MEArec simulation (clusterless_high_d.mearec_sim.generate; schema in its
+# docstring). L0 only: copies of the real sorted units whose peak contact lies in rel_y 1,000-1,640 um (two 320 um
+# blocks; footprints may spill onto neighbouring in-brain contacts), independent place-field Poisson trains on the
+# whole recorded path (0-727.1 s), uncorrelated noise calibrated to the real extraction's noise SD at those depths,
+# MEArec's sub-sample jitter rendered in one chunk, the smoke template library (13 BBP models x 2).
+# Run: scripts/mearec_generate_session.py configs/sim/phaseA.yaml (generation env).
+session: gio053_sim_phaseA_full_L0
+layer: L0
+window_s: [0.0, 727.1]
+y_range_um: [1000.0, 1640.0]
+population: sorted
+template_library: /cumulus/edeno/lowocc/benchmark/public/sim_mearec/templates/smoke_v2/templates.h5
+inputs:
+  real_nwb: /cumulus/edeno/lowocc/benchmark/public/dandi_000053/sub-npI3/sub-npI3_ses-20190421_behavior+ecephys.nwb
+  unit_match: /cumulus/edeno/lowocc/benchmark/public/data/gio053_npI3_20190421_vr/unit_match_by_channel.json
+  position: /cumulus/edeno/lowocc/benchmark/public/data/gio053_npI3_20190421_vr/position.npz
+  extraction_work_dir: /cumulus/edeno/lowocc/benchmark/public/data/gio053_npI3_20190421_vr/work
+seeds:
+  templates: 11
+  spiketrains: 12
+  convolution: 13
+  noise: 14
+  ours: 15
+noise:
+  mode: uncorrelated
+  level_uv: null  # calibrated: the extraction's noise SD (generate.NOISE_ESTIMATOR) at 1,000-1,640 um
+  gain_seconds: 10.0
+mearec:
+  fs: 30000.0
+  n_jobs: 0
+output:
+  folder: /cumulus/edeno/lowocc/benchmark/public/sim_mearec/phaseA_full
+  large_folder: /cumulus/edeno/lowocc/benchmark/public/sim_mearec/phaseA_full
+  min_write_mb_s: 50.0  # measured and recorded; a slower /cumulus stops the run (run on virga5/6, not breeze)

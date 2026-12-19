@@ -1,0 +1,42 @@
+session: gio053_sim_phaseA_full_L0
+nwb_file_name: gio053_sim_phaseA_full_L0.nwb
+epoch_interval: virtual linear track, contrast 100 (trials 0-18)
+window:
+- 0.0
+- 727.08
+drop_channels:
+- 191
+coincidence_fraction: 0.75
+recording:
+  raw_nwb: /cumulus/edeno/lowocc/benchmark/public/sim_mearec/phaseA_full/gio053_sim_phaseA_full_L0.nwb
+  streams:
+    depth_block_um: 320
+    depth_range_um:
+    - 1000.0
+    - 1640.0
+  bandpass_hz:
+  - 300
+  - 6000
+  phase_shift: neuropixels_1.0
+  geometry: neuropixels_1.0
+  reference: streams_median
+  time_offset_s: 0
+  area: MEC (file label unknown)
+position:
+  nwb: /cumulus/edeno/lowocc/benchmark/public/sim_mearec/phaseA_full/gio053_sim_phaseA_full_L0.nwb
+  series: processing/behavior/Position/position
+  teleport_cm: 20
+  max_speed: 120
+  track_graph:
+    node_positions:
+    - - 0.0
+      - 0.0
+    - - 400.0
+      - 0.0
+    edges:
+    - - 0
+      - 1
+    linear_edge_order:
+    - - 0
+      - 1
+    linear_edge_spacing: 0.0

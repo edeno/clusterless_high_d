@@ -89,6 +89,31 @@ sim_phaseA_whole_shank:
   place_bin_size: 3.0
   position_interpolation: nearest
 
+sim_phaseA_full:
+  loader: clusterless_cache_npz
+  description: >-
+    MEArec simulation of the first 727.1 s (full position window) of DANDI 000053 sub-npI3 ses-20190421 (that animal's
+    position and speed on a virtual 400 cm loop) with 110 planted units at rel_y 1000-1640 um of
+    a Neuropixels 1.0 shank, extracted as the real session is: two blocks of about 32 contacts,
+    spikes below -60 uV. The position jumps from the end of the loop to its start, hence nearest
+    samples.
+  cache: /cumulus/edeno/lowocc/benchmark/public/sim_mearec/data/gio053_sim_phaseA_full_L0/cache_thr60.npz
+  noise: /cumulus/edeno/lowocc/benchmark/public/sim_mearec/data/gio053_sim_phaseA_full_L0/noise/noise60.npz
+  bin_seconds: 0.002
+  place_bin_size: 3.0
+  position_interpolation: nearest
+
+sim_phaseA_full_whole_shank:
+  loader: clusterless_cache_npz
+  description: >-
+    sim_phaseA_full with the whole simulated shank (64 contacts) as one electrode. Amplitudes
+    far from a spike's largest contact are zero, because another spike is usually under way there.
+  cache: /cumulus/edeno/lowocc/benchmark/public/sim_mearec/data/gio053_sim_phaseA_full_L0_whole_shank/session_r260/cache_thr60.npz
+  noise: /cumulus/edeno/lowocc/benchmark/public/sim_mearec/data/gio053_sim_phaseA_full_L0_whole_shank/session_r260/noise/noise60.npz
+  bin_seconds: 0.002
+  place_bin_size: 3.0
+  position_interpolation: nearest
+
 buz552_e16_3m1_210201:
   loader: clusterless_cache_npz
   description: >-
