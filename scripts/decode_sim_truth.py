@@ -1,6 +1,7 @@
 """Decode one fold of a simulated gio053 session from its planted truth, before any spike extraction.
 
 usage: JAX_PLATFORMS=cpu python scripts/decode_sim_truth.py RUN_DIR FOLD OUT.json [--split-dataset NAME]
+       [--real-spikes {same,all} [--real-units PATH]]
 
 Two decodes of the held-out contiguous fifth FOLD (0-4) of the session in RUN_DIR, written by
 ``scripts/mearec_generate_session.py``; they read the NWB ``units`` table and position, nothing extracted:
@@ -25,6 +26,13 @@ at FOLD (the split ``scripts/decode_loop.py`` scores), in place of the contiguou
 that recording's (bin ``k`` centred at ``k * bin_seconds``, where the default grid's bin ``k`` starts there), the
 animal's position and speed per bin are its, and the scored bins are its held-out running bins. The sorted decode
 trains on running samples outside the held-out span and the tracking samples bracketing it, as without the option.
+
+``--real-spikes {same,all}`` is the real-data control: the sorted decode runs on the real session's sorted spikes in
+place of the planted ones, on the same position, bins and recipe. ``same`` takes the real units the simulation
+copied (the ``fields.npz`` unit ids, rows of the real units table), ``all`` every real unit. The spikes come from
+``--real-units`` (the real units table exported as ``spike_times`` / ``spike_times_index``, row ``i`` the real NWB's
+row ``i``), moved onto the simulated clock by subtracting the generation config's ``window_s[0]``. No oracle is
+decoded (the true fields belong to the planted spikes); its entries are null.
 """
 
 import argparse
@@ -53,6 +61,7 @@ from clusterless_high_d.mearec_sim.provenance import file_digest  # noqa: E402
 
 FS, BIN_CM, RUN_CM_S, GAP_S, N_FOLDS, MIN_SPIKES = 500, 3.0, 4.0, 0.25, 5, 50
 POSITION = "processing/behavior/Position/position"
+REAL_UNITS = Path("/cumulus/edeno/lowocc/benchmark/public/decode/units_gio053.npz")
 
 
 def fingerprint(*arrays) -> str:
@@ -105,17 +114,65 @@ def read_session(run_dir: Path):
     return units, fields, time_s, x_cm, real["speed"][window], graph, inputs
 
 
-def main() -> None:
+def real_unit_spikes(
+    real_units: Path, unit_ids: np.ndarray, window_start_s: float, mode: str
+) -> tuple[list[np.ndarray], dict]:
+    """The real session's sorted spikes on the simulated clock, for the real-data control.
+
+    Parameters
+    ----------
+    real_units : Path
+        ``.npz`` with ``spike_times`` and ``spike_times_index`` (row ``i`` = row ``i`` of the real units table).
+    unit_ids : ndarray of int, shape (n_simulated_units,)
+        The simulated units' real rows (``fields.npz`` ``unit_id``).
+    window_start_s : float
+        The generation config's ``window_s[0]``: real time minus it is simulated time.
+    mode : {"same", "all"}
+        The rows in ``unit_ids``, in that order, or every row.
+
+    Returns
+    -------
+    spikes : list of ndarray
+        One per unit, seconds, simulated clock.
+    inputs : dict
+        The file's path and SHA-256, ``mode`` and ``window_start_s``, for the output's provenance.
+    """
+    with np.load(real_units) as z:
+        stop = z["spike_times_index"].astype(int)
+        trains = np.split(z["spike_times"], stop[:-1])
+    rows = [int(i) for i in unit_ids] if mode == "same" else range(len(trains))
+    spikes = [trains[i] - window_start_s for i in rows]
+    inputs = {
+        "real_units": {"path": str(real_units), "sha256": file_digest(real_units)},
+        "real_spikes": mode,
+        "window_start_s": float(window_start_s),
+    }
+    return spikes, inputs
+
+
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("run_dir", type=Path)
     parser.add_argument("fold", type=int)
     parser.add_argument("out", type=Path)
     parser.add_argument("--split-dataset")
     parser.add_argument("--registry", default="configs/comparison_datasets.yaml")
-    args = parser.parse_args()
+    parser.add_argument("--real-spikes", choices=("same", "all"))
+    parser.add_argument("--real-units", type=Path, default=REAL_UNITS)
+    return parser
+
+
+def main() -> None:
+    args = build_parser().parse_args()
     assert jax.default_backend() == "cpu", jax.default_backend()
 
     units, fields, pt, x_cm, speed, graph_arrays, inputs = read_session(args.run_dir)
+    if args.real_spikes:
+        config = json.loads((args.run_dir / "manifest.json").read_text())["config"]
+        units, real_inputs = real_unit_spikes(
+            args.real_units, fields["unit_id"], config["window_s"][0], args.real_spikes
+        )
+        inputs = inputs | real_inputs
     xy = np.column_stack([x_cm, np.zeros_like(x_cm)])
     length = float(fields["length_cm"])
     gap = np.flatnonzero(np.diff(pt) > GAP_S)
@@ -145,7 +202,6 @@ def main() -> None:
     units = [np.sort(s[(s >= edges[0]) & (s < edges[-1])]) for s in units]
     keep = [i for i, s in enumerate(units) if len(s) >= MIN_SPIKES]
     spikes = [units[i] for i in keep]
-    unit_fields = np.asarray(fields["fields"])[keep]
 
     nodes = graph_arrays["node_positions"]
     graph = nx.Graph()
@@ -209,20 +265,25 @@ def main() -> None:
     start = time.perf_counter()
     env_fit = model.environments_[0]
     place = np.asarray(env_fit.place_bin_centers_)[:, 0]
-    state_ind = np.asarray(model.state_ind_)
-    transition = jnp.asarray(
-        np.asarray(model.continuous_state_transitions_)
-        * np.asarray(model.discrete_state_transitions_)[np.ix_(state_ind, state_ind)],
-        jnp.float32,
-    )
-    initial = jnp.asarray(np.asarray(model.initial_conditions_), jnp.float32)
-    n_states = state_ind.size // place.size
-    log_likelihood = oracle_log_likelihood(unit_fields, held_spikes, held, place)
-    log_likelihood[missing] = 0.0
-    smoothed = np.asarray(
-        smooth(jnp.asarray(np.tile(log_likelihood, n_states), jnp.float32), transition, initial)
-    )
-    oracle_decoded = place[smoothed.reshape(len(centers), n_states, -1).sum(axis=1).argmax(axis=1)]
+    oracle_decoded = unit_fields = None
+    if not args.real_spikes:
+        unit_fields = np.asarray(fields["fields"])[keep]
+        state_ind = np.asarray(model.state_ind_)
+        transition = jnp.asarray(
+            np.asarray(model.continuous_state_transitions_)
+            * np.asarray(model.discrete_state_transitions_)[np.ix_(state_ind, state_ind)],
+            jnp.float32,
+        )
+        initial = jnp.asarray(np.asarray(model.initial_conditions_), jnp.float32)
+        n_states = state_ind.size // place.size
+        log_likelihood = oracle_log_likelihood(unit_fields, held_spikes, held, place)
+        log_likelihood[missing] = 0.0
+        smoothed = np.asarray(
+            smooth(jnp.asarray(np.tile(log_likelihood, n_states), jnp.float32), transition, initial)
+        )
+        oracle_decoded = place[
+            smoothed.reshape(len(centers), n_states, -1).sum(axis=1).argmax(axis=1)
+        ]
     oracle_s = time.perf_counter() - start
 
     if recording is None:
@@ -239,6 +300,8 @@ def main() -> None:
     later = np.roll(animal[scored], scored.sum() // 2)
 
     def summarize(decoded, truth):
+        if decoded is None:
+            return None
         out = {}
         for label, error in (
             ("loop", loop_distance(decoded[scored], truth, length)),
@@ -255,6 +318,7 @@ def main() -> None:
         "run_dir": str(args.run_dir),
         "fold": args.fold,
         "split_dataset": args.split_dataset,
+        "real_spikes": args.real_spikes,
         "split_data_fingerprint": None if recording is None else recording.fingerprint(),
         "host": socket.gethostname(),
         "n_units": len(spikes),
@@ -275,7 +339,9 @@ def main() -> None:
         "predict_s": predict_s,
         "oracle_s": oracle_s,
         "inputs": inputs,
-        "decode_fingerprint": fingerprint(
+        "decode_fingerprint": fingerprint(held, sorted_decoded, animal, scored)
+        if args.real_spikes
+        else fingerprint(
             held, sorted_decoded, oracle_decoded, animal, scored, np.asarray(unit_fields)
         ),
         "provenance": run_provenance(seeds={}),
@@ -288,7 +354,7 @@ def main() -> None:
         animal=animal,
         scored=scored,
         sorted_decoded=sorted_decoded,
-        oracle_decoded=oracle_decoded,
+        **({} if args.real_spikes else {"oracle_decoded": oracle_decoded}),
     )
     print(json.dumps({k: row[k] for k in ("fold", "oracle", "sorted", "chance")}), flush=True)
 
