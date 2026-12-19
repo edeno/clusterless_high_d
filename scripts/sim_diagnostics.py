@@ -111,6 +111,29 @@ def evidence_terms(
     )
 
 
+def matched_unit_spikes(
+    units: list[np.ndarray], matched_units: list[dict], extraction_dir: Path
+) -> list[np.ndarray]:
+    """Spike times of each ``unit_match_by_channel.json`` row, moved to its detected trough.
+
+    Parameters
+    ----------
+    units : list of ndarray, each shape (n_spikes_u,)
+        Spike times (s) by row of the NWB units table.
+    matched_units : list of dict
+        Rows with ``unit`` (units-table row) and ``trough_lag_samples``.
+    extraction_dir : Path
+        Holds ``resolved.json``, whose sampling rate the lags are counted in.
+
+    Returns
+    -------
+    list of ndarray
+        One per row of ``matched_units``.
+    """
+    fs = float(json.loads((extraction_dir / "resolved.json").read_text())["groups"][0]["fs"])
+    return [units[r["unit"]] + r["trough_lag_samples"] / fs for r in matched_units]
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("dataset")
@@ -223,7 +246,7 @@ def main() -> None:
     matched = match_to_sorted_units(
         t,
         depth,
-        [units[r["unit"]] + r["trough_lag_samples"] / 30000 for r in matched_units],
+        matched_unit_spikes(units, matched_units, args.extraction_dir),
         [r["peak_y_um"] for r in matched_units],
         [r["unit"] for r in matched_units],
         window,

@@ -2,6 +2,7 @@
 reproduces ``public/shank/dependence.py``'s log on real gio053 from the stored fit."""
 
 import importlib.util
+import json
 import re
 from pathlib import Path
 
@@ -231,6 +232,18 @@ def test_sim_diagnostics_scores_the_real_formula_by_default(sim_diagnostics):
     f, total = sim_diagnostics.evidence_terms(log_f, log_background, log_rate_maps, "package")
     np.testing.assert_array_equal(f, np.logaddexp(log_f, log_background[:, None]))
     np.testing.assert_array_equal(total, total_rate(log_rate_maps) + RATE_EPS_HZ)
+
+
+def test_sim_diagnostics_shifts_matched_units_by_the_extraction_sampling_rate(
+    sim_diagnostics, tmp_path
+):
+    """The trough lag is in samples of the extraction (``resolved.json``), not a fixed 30 kHz."""
+    (tmp_path / "resolved.json").write_text(json.dumps({"groups": [{"fs": 20_000.0}]}))
+    units = [np.array([1.0, 2.0]), np.array([3.0])]
+    matched = [{"unit": 1, "trough_lag_samples": 10}, {"unit": 0, "trough_lag_samples": -4}]
+    shifted = sim_diagnostics.matched_unit_spikes(units, matched, tmp_path)
+    np.testing.assert_allclose(shifted[0], [3.0005])
+    np.testing.assert_allclose(shifted[1], [0.9998, 1.9998])
 
 
 ROW = re.compile(r"^(\S.*?)\s{2,}(\d\.\d\d \(\d+\.\d\d b\)(?: \| \d\.\d\d \(\d+\.\d\d b\))*)$")
