@@ -64,6 +64,12 @@ def spike_log_intensity(
         ``log f(m, x) = log [sum_k N_k(m) exp(log_rate_k(x)) + beta q(m)]``.
     component : NDArray, shape (n_spikes,)
         ``argmax_k log w_k + log N_k(m)``.
+
+    Raises
+    ------
+    ValueError
+        If any intensity is zero or not a number (``log f`` not finite), as where no component fires at a
+        position bin and there is no background: the evidence weights would turn NaN.
     """
     log_rate_maps = np.asarray(log_rate_maps, float)
     marks = np.asarray(marks)
@@ -80,6 +86,10 @@ def spike_log_intensity(
         log_intensity[rows] = np.log(np.exp(density - top) @ rate) + peak + top
     if log_background is not None:
         log_intensity = np.logaddexp(log_intensity, np.asarray(log_background, float)[:, None])
+    if not np.isfinite(log_intensity).all():
+        raise ValueError(
+            f"log intensity not finite for {int((~np.isfinite(log_intensity)).any(axis=1).sum())} spikes"
+        )
     return log_intensity, component
 
 

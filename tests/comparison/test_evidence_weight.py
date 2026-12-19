@@ -94,6 +94,19 @@ def test_spike_log_intensity_sums_components_and_background():
     np.testing.assert_allclose(without, expected, rtol=1e-12)
 
 
+def test_spike_log_intensity_refuses_a_zero_intensity_without_background():
+    """A far mark's only component is silent at a bin: log f underflows to -inf there, NaN-poisoning the
+    evidence weights, unless the background ``beta q(m)`` keeps it finite."""
+    mixture = _GaussianMixture()
+    marks = np.array([[-1.2], [1000.0]])  # the second mark is the second component's by ~3,000 nats
+    log_rates = np.array([[0.0, 0.0], [0.0, -800.0]])  # which is e^-800 below the peak in bin 1
+    with np.errstate(divide="ignore"), pytest.raises(ValueError, match="not finite for 1 spikes"):
+        spike_log_intensity(mixture, log_rates, marks)
+    with np.errstate(divide="ignore"):
+        log_f, _ = spike_log_intensity(mixture, log_rates, marks, np.array([-30.0, -30.0]))
+    assert np.isfinite(log_f).all()
+
+
 @pytest.fixture(scope="module")
 def independent() -> dict:
     return simulate_independent()
