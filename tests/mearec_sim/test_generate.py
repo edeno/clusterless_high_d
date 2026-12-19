@@ -1,6 +1,6 @@
 """The generation driver: derived templates, seeded MEArec runs, chunk edges, ADC delays by block, noise level.
 
-The MEArec tests need the generation env and the smoke library (``templates/smoke_v2``); see ``test_probe.py`` for
+The MEArec tests need the generation env and the template library (``conftest.TEMPLATE_LIBRARY``); see ``test_probe.py`` for
 the command. With MEAREC_GEN_ENV=1 a missing module or library fails instead of skipping. Sizes are small: 1-2 s
 recordings, and one 60 s recording for the spike-position clock check.
 """
@@ -26,13 +26,15 @@ from clusterless_high_d.mearec_sim.generate import (
 from clusterless_high_d.mearec_sim.population import Match
 from clusterless_high_d.mearec_sim.probe import np1_hardware_locations
 
+from .conftest import TEMPLATE_LIBRARY
+
 EXTRACT = "/cumulus/edeno/lowocc/benchmark/public/extract"
 DATA = Path("/cumulus/edeno/lowocc/benchmark/public/data/gio053_npI3_20190421_vr")
 REAL_NWB = Path(
     "/cumulus/edeno/lowocc/benchmark/public/dandi_000053/sub-npI3/"
     "sub-npI3_ses-20190421_behavior+ecephys.nwb"
 )
-SMOKE = Path("/cumulus/edeno/lowocc/benchmark/public/sim_mearec/templates/smoke_v2")
+LIBRARY = TEMPLATE_LIBRARY
 SERIES = "acquisition/ElectricalSeries"
 POSITION = "processing/behavior/Position/position"
 FS = 30_000.0
@@ -50,8 +52,8 @@ def _raw_nwb():
 @pytest.fixture(scope="module")
 def mearec(require_module):
     module = require_module("MEArec")
-    if not (SMOKE / "templates.h5").exists():
-        message = f"no smoke library at {SMOKE}"
+    if not (LIBRARY / "templates.h5").exists():
+        message = f"no template library at {LIBRARY}"
         if os.environ.get("MEAREC_GEN_ENV") == "1":
             pytest.fail(message)
         pytest.skip(message)
@@ -65,7 +67,7 @@ def _config(folder: Path, *, window_s, y_range_um, noise_level_uv=10.0, noise_se
         "window_s": list(window_s),
         "y_range_um": list(y_range_um),
         "population": "sorted",
-        "template_library": str(SMOKE / "templates.h5"),
+        "template_library": str(LIBRARY / "templates.h5"),
         "inputs": {
             "real_nwb": str(REAL_NWB),
             "unit_match": str(DATA / "unit_match_by_channel.json"),
@@ -177,7 +179,7 @@ def test_derived_templates_measure_as_matched(mearec, tmp_path):
     from clusterless_high_d.mearec_sim.generate import derive_templates
     from clusterless_high_d.mearec_sim.population import library_peak_amp_and_y
 
-    library = mearec.load_templates(SMOKE / "templates.h5", verbose=False)
+    library = mearec.load_templates(LIBRARY / "templates.h5", verbose=False)
     fs = 1000.0 / library.info["params"]["dt"]
     amp, y = library_peak_amp_and_y(np.asarray(library.templates), fs)
     matches = [
@@ -185,7 +187,7 @@ def test_derived_templates_measure_as_matched(mearec, tmp_path):
         Match(3, -1, 0.7, y[3] - 40.0, 0.7 * amp[3], True),
     ]
     derived = mearec.load_templates(
-        derive_templates(SMOKE / "templates.h5", matches, tmp_path / "derived.h5"), verbose=False
+        derive_templates(LIBRARY / "templates.h5", matches, tmp_path / "derived.h5"), verbose=False
     )
     got_amp, got_y = library_peak_amp_and_y(np.asarray(derived.templates), fs)
     np.testing.assert_allclose(got_y, [m.achieved_y_um for m in matches])
@@ -216,7 +218,7 @@ def test_one_chunk_keeps_the_sub_sample_jitter(mearec, tmp_path):
     from clusterless_high_d.mearec_sim.generate import derive_templates
 
     templates = derive_templates(
-        SMOKE / "templates.h5", [Match(4, 0, 1.0, 0.0, 0.0, True)], tmp_path / "derived.h5"
+        LIBRARY / "templates.h5", [Match(4, 0, 1.0, 0.0, 0.0, True)], tmp_path / "derived.h5"
     )
     times = 0.05 + 0.03 * np.arange(30)
     recgen = _render(templates, [times], 1.0, tmp_path / "tmp")
@@ -242,7 +244,7 @@ def test_spike_across_chunk_edge(mearec, tmp_path):
 
     raw_nwb = _raw_nwb()
     matches = [Match(i, 0, 1.0, 0.0, 0.0, True) for i in (0, 9, 18)]
-    templates = derive_templates(SMOKE / "templates.h5", matches, tmp_path / "derived.h5")
+    templates = derive_templates(LIBRARY / "templates.h5", matches, tmp_path / "derived.h5")
     recgen = _render(templates, [np.array([1.0 - 0.0005]) for _ in matches], 3.0, tmp_path / "tmp")
     voltage = np.array(recgen.recordings, dtype=np.float32)
     whole = apply_np1_adc_delays(voltage, FS)

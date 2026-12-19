@@ -1,31 +1,32 @@
 """A built template library keeps its channel axis in hardware order.
 
-Needs the generation env and the smoke library from ``scripts/mearec_build_templates.py``; see
+Needs the generation env and the template library ``conftest.TEMPLATE_LIBRARY`` from ``scripts/mearec_build_templates.py``; see
 ``test_probe.py`` for the command. With MEAREC_GEN_ENV=1 a missing module or library fails the test.
 """
 
 import json
 import os
-from pathlib import Path
 
 import numpy as np
 import pytest
 
 from clusterless_high_d.mearec_sim.probe import np1_hardware_locations
 
-SMOKE = Path("/cumulus/edeno/lowocc/benchmark/public/sim_mearec/templates/smoke")
+from .conftest import TEMPLATE_LIBRARY
+
+LIBRARY = TEMPLATE_LIBRARY
 
 
 @pytest.fixture(scope="module")
 def library(require_module):
     mearec = require_module("MEArec")
-    if not (SMOKE / "templates.h5").exists():
-        message = f"no smoke library at {SMOKE}"
+    if not (LIBRARY / "templates.h5").exists():
+        message = f"no template library at {LIBRARY}"
         if os.environ.get("MEAREC_GEN_ENV") == "1":
             pytest.fail(message)
         pytest.skip(message)
-    tempgen = mearec.load_templates(SMOKE / "templates.h5", verbose=False)
-    offset = json.loads((SMOKE / "manifest.json").read_text())["mearec_offset_um"]
+    tempgen = mearec.load_templates(LIBRARY / "templates.h5", verbose=False)
+    offset = json.loads((LIBRARY / "manifest.json").read_text())["mearec_offset_um"]
     return {
         "templates": np.asarray(tempgen.templates),  # (n_units, 384, n_samples)
         "soma": np.asarray(tempgen.locations),  # (n_units, 3) x, y, z in MEArec (centred) um

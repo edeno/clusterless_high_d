@@ -16,12 +16,14 @@ from clusterless_high_d.mearec_sim.population import (
 )
 from clusterless_high_d.mearec_sim.probe import np1_hardware_locations
 
+from .conftest import TEMPLATE_LIBRARY
+
 DATA = Path("/cumulus/edeno/lowocc/benchmark/public/data/gio053_npI3_20190421_vr")
 NWB = Path(
     "/cumulus/edeno/lowocc/benchmark/public/dandi_000053/sub-npI3/"
     "sub-npI3_ses-20190421_behavior+ecephys.nwb"
 )
-SMOKE = Path("/cumulus/edeno/lowocc/benchmark/public/sim_mearec/templates/smoke/templates.h5")
+LIBRARY = TEMPLATE_LIBRARY / "templates.h5"
 RAW_NWB = Path("/cumulus/edeno/lowocc/benchmark/public/extract/raw_nwb.py")
 Y_RANGE = (1000.0, 1640.0)
 
@@ -163,10 +165,10 @@ def test_targets_from_real_units():
         assert t.rate_hz >= 0 and t.information_bits >= 0
 
 
-@pytest.mark.skipif(not SMOKE.exists() or not RAW_NWB.exists(), reason="no smoke library")
+@pytest.mark.skipif(not LIBRARY.exists() or not RAW_NWB.exists(), reason="no template library")
 def test_library_peaks_sit_at_their_peak_contact():
     h5py = pytest.importorskip("h5py")
-    with h5py.File(SMOKE, "r") as f:
+    with h5py.File(LIBRARY, "r") as f:
         templates = f["templates"][:]
     amp, y = library_peak_amp_and_y(templates, fs=32000.0)
     assert amp.shape == y.shape == (templates.shape[0],)
