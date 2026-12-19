@@ -290,13 +290,18 @@ def assert_table_matches(table, printed, boundary_cells=None):
         assert f"{spikes:.0f}" == printed[name][3], (name, spikes)
 
 
+def sorted_unit_spike_times() -> list[np.ndarray]:
+    """Spike times of every sorted gio053 unit (``units_gio053.npz``), seconds."""
+    units = np.load(PUBLIC / "decode" / "units_gio053.npz")
+    times, stop = units["spike_times"], units["spike_times_index"].astype(int)
+    return np.split(times, stop[:-1])
+
+
 @pytest.fixture(scope="module")
 def gio053_labels(gio053_fold2) -> dict:
     """Sorted-unit labels of every detection in the window, as ``hash_info.py`` matches them."""
     span = gio053_fold2
-    units = np.load(PUBLIC / "decode" / "units_gio053.npz")
-    stop = units["spike_times_index"].astype(int)
-    spikes = [units["spike_times"][i:j] for i, j in zip(np.r_[0, stop[:-1]], stop, strict=True)]
+    spikes = sorted_unit_spike_times()
     info = json.loads(
         (PUBLIC / "data" / "gio053_npI3_20190421_vr" / "unit_match_by_channel.json").read_text()
     )["units"]
@@ -419,9 +424,7 @@ def test_reproduces_real_depth_test_log(gio053_fold2):
         saved["scored"],
         loop_length=400.0,
     )
-    units = np.load(PUBLIC / "decode" / "units_gio053.npz")
-    stop = units["spike_times_index"].astype(int)
-    spikes = [units["spike_times"][i:j] for i, j in zip(np.r_[0, stop[:-1]], stop, strict=True)]
+    spikes = sorted_unit_spike_times()
     maps = map_agreement_by_depth(
         span["position_time"],
         span["position"],
