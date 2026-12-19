@@ -17,19 +17,23 @@ Paths below use two abbreviations. `SIM` is `/cumulus/edeno/lowocc/benchmark/pub
    of 64 channels have noise more than 10% off, and the clip overlap is 28% against the real 65%.
 2. **The decode order holds.** Oracle (true fields) < sorted with true identities < clusterless, in every fold that
    has all three, in both the 180 s and the 727 s session.
-3. **The first decodes looked big because 180 s is too short, not because of a simulator fault.** The real spikes put
-   through the same sorted recipe over the same 180 s decode at 59 to 154 cm in the worst folds, against 10 to 13 cm
-   for the simulation.
-4. **At 727 s the simulated sorted error matches the real error on the same units.** On folds 2 and 3 the sorted error
-   is within 0.2 cm of the real decode on the same 110 unit ids (7.04 vs 6.98 and 6.84 vs 6.99 cm). The simulation
-   does not reproduce the real fold-0 outlier. The real session with all 398 units is about 1.7 cm better than with the
+3. **The 180 s error is mostly training length.** The simulation's sorted error falls from 10.4-12.8 cm at 180 s to
+   6.8-7.2 cm at 727 s. The real spikes of the same units put through the same sorted recipe at 180 s (folds 0-4: 77.7,
+   26.4, 15.9, 154.1, 10.2 cm) are worse than the simulation (12.79, 11.12, 12.45, 10.36, 11.35 cm) in three folds
+   and close to it in folds 2 and 4. This does not rule out a simulator fault; it shows training length is enough to
+   explain the size of the errors.
+4. **At 727 s the simulated sorted error matches the real error on the same units, on folds 2 and 3 only.** On folds
+   2 and 3 the sorted error is within 0.2 cm of the real decode on the same 110 unit ids (7.04 vs 6.98 and 6.84 vs 6.99 cm). On folds 0, 1 and 4 the real error is 1.2 to 16 cm
+   worse than the simulation's, and the simulation does not reproduce the real fold-0 outlier. The real session with
+   all 398 units is about 1.6 cm better than with the
    same 110, so unit count is part of the sorted error and is not a simulator defect.
 5. **Clusterless is 5 to 6 cm worse than sorted on folds 2 and 3** (12.15 and 12.46 vs 7.04 and 6.84 cm). This gap is
    provisional, because the 26-template smoke library gives 87 of 110 units a footprint shared with another unit.
    Eric decided this waits for Phase B.
-6. **Two things can be extrapolated from measurements.** The full template library costs between about 17 minutes and
-   3.0 hours of serial CPU, a range set by one unmeasured marginal cost. A 727 s by 3.2 mm recording with the full
-   sorted population costs about 49 minutes and about 170 GB of RAM in one chunk, with stated gaps (section 7).
+6. **Two extrapolations, both with stated gaps (section 7).** The full template library is two scenarios, about 17
+   minutes and about 3.0 hours of serial CPU, from the smoke build and one pair of runs; they are not bounds, and 3.0 h
+   can be exceeded. A 727 s by 3.2 mm recording with the full sorted population costs about 49 minutes and about 184
+   to 187 GB of RAM in one chunk (170 GB analytic plus the overhead measured at two sizes).
 
 ## 1. What ran
 
@@ -266,8 +270,8 @@ All CPU. Hosts are those recorded in the manifests and run reports.
 | run | host | wall | peak memory |
 |---|---|---|---|
 | smoke_v2 template build (26 templates, serial, 16 cores pinned) | breeze | 713.7 s | 807 MB largest process (`SIM/templates/smoke_v2/manifest.json`) |
-| `phaseA` generation | virga-05 | 572.4 s (targets 1.5, spike trains 0.5, noise calibration 55.4, `gen_recordings` 230.1, ADC delay and write 283.1) | 34.8 GB |
-| `phaseA_full` generation | virga-05 | 2,032.5 s (targets 1.9, spike trains 2.3, calibration 55.6, `gen_recordings` 905.2, ADC delay and write 1,064.0) | 138.0 GB |
+| `phaseA` generation | virga-05 | 572.4 s (targets 1.5, spike trains 0.5, noise calibration 55.4, `gen_recordings` 230.1, ADC delay and write 283.1) | 34,810 MiB (36.5 GB) |
+| `phaseA_full` generation | virga-05 | 2,032.5 s (targets 1.9, spike trains 2.3, calibration 55.6, `gen_recordings` 905.2, ADC delay and write 1,064.0) | 138,026 MiB (144.7 GB) |
 | `phaseA` extraction (resolve to unit_match) | virga6 | resolve 2.6 s, preprocess 75 s, extract 14.7 s per stream, features 35-39 s, all steps rc 0 (Task 6) | 7.4 GB (preprocess) |
 | `phaseA_full` extraction | virga6 | resolve+preprocess 3:13, extract 0:30, features 1:07 / 0:55, truth reports 0:18 + 0:02 | 7.2 GB (preprocess) |
 | `phaseA` truth decodes, 5 folds | breeze | fit about 2.6 s and predict about 3 s per fold | not recorded in a file |
@@ -280,6 +284,10 @@ All CPU. Hosts are those recorded in the manifests and run reports.
 | `phaseA_full` clusterless fold 3 | virga4, cores 12-15 | 19:36 (fit 1,163 s) | 3.5 GB |
 | diagnostics, 180 s fold 2 | virga6, 4 cores | 3:58 wall, 401 s user | 2.9 GB |
 | diagnostics real-log reproduction tests | virga7, 4 cores | 8:14 to 8:51 wall (17 tests) | 6.0 GB |
+
+Peak-memory units: the two generation rows are manifest `peak_rss_mb`, which is MiB (shown with the decimal-GB
+conversion); the 807 MB template row is also MiB. The other rows are the run reports' "GB" from `/usr/bin/time`,
+whose unit (GB or GiB) is not stated there, so read them as approximate.
 
 Sources: manifests, `SIM/phaseA_full/RUN_REPORT.md` (hosts, tmux sessions, wall times), and the Task 5-8 reports. No
 GPU was used. `/cumulus` writes ran at 230 and 236 MB/s from virga-05 and below 1 MB/s from breeze, which is why
@@ -298,26 +306,26 @@ measurement), which already exceeds the 26 templates in the smoke library; but m
 each unit's depth and amplitude, and I did not measure how many that takes. The library would still draw only on the 13
 bundled L5 cell models; distinct footprints come from random soma position and orientation, not from 398 morphologies.
 
-Per-template cost is bounded by two measurements:
+Per-template cost rests on two measurements, neither a bound:
 
 - Smoke build, `SIM/templates/smoke_v2/manifest.json`: 713.7 s for 26 templates (27.45 s per template; the first model,
   L5_BP, took 253.5 s, against 90.1 s in the earlier v1 build, so it carries a cold-cache cost). Per-model wall for two
   templates runs from 19.6 to 39.9 s apart from L5_BP; the sum of per-model walls is 633.0 s.
 - Marginal cost of an extra template: 28.8 s for one L5_STPC template against 29.6 s for two, in the v1 build
   (`SDD/task-1-report.md`). That is about 0.8 s per extra template. It is one pair of runs on one model and was not
-  measured beyond n = 2, so it is a floor, not an estimate.
+  measured beyond n = 2, and 0.8 s is within run-to-run noise, so it is neither a floor nor an estimate.
 
 | scenario | assumption | serial CPU time |
 |---|---|---|
-| floor | fixed per-model cost as in the smoke build (713.7 s) plus 0.8 s for each of the 372 extra templates | 1,011 s, about 17 min |
-| ceiling | no economy of scale: 398 x 27.45 s | 10,926 s, about 3.0 h |
-| sensitivity: a pool of 1,194 (3x) templates for matching | same two bounds | 1,648 s (27 min) to 32,778 s (9.1 h); the factor 3 is my choice, not sourced |
+| scenario 1: small marginal cost | fixed per-model cost as in the smoke build (713.7 s) plus 0.8 s for each of the 372 extra templates | 1,011 s, about 17 min |
+| scenario 2: no economy of scale: 398 x 27.45 s | 10,926 s, about 3.0 h |
+| sensitivity: a pool of 1,194 (3x) templates for matching | same two scenarios | 1,648 s (27 min) to 32,778 s (9.1 h); the factor 3 is my choice, not sourced |
 
 Serial because the smoke build ran one model at a time on pinned cores. Models run in separate subprocesses, so a
 parallel build over models is possible, but its speedup was not measured. Peak memory per process was 0.8 GB at n = 2
 and is unmeasured at 30 templates per model. Whether MEArec rejects templates below the `min_amp` cut (planned lower
-than 50 uV for Phase B) at this scale is unmeasured: no rejections were seen at n = 2. The ceiling is the safer number
-to plan around until a 10-template run on one model gives the marginal cost.
+than 50 uV for Phase B) at this scale is unmeasured: no rejections were seen at n = 2. Scenario 2 (3.0 h) can be exceeded
+if MEArec rejects and retries templates; plan around it until a 10-template run on one model gives the marginal cost.
 
 ### (b) A 727 s x 3.2 mm recording with the full sorted population (398 units)
 
@@ -356,11 +364,12 @@ to 66 s). Disk (manifest): MEArec memmaps 33.5 + 33.5 + 34.7 GB, NWB 16.8 GB.
 | uncorrelated noise | 16 x 384 bytes per sample | 134.0 GB | 134.0 GB |
 | memmap pages (file-backed, reclaimable) | (2 x 4 x 384 + 4 x units) bytes per sample | 76.6 GB | 101.7 GB |
 
-The measured peak of this run was 138.0 GB (180 s run: 34.8 GB against the noise term 33.2 GB). It sits 3% above the
-noise term and 15% above the convolution term, so the noise term is confirmed to within 3% at two sizes and the
-convolution term is not tested at all: it is below the measured peak at 110 units and only exceeds the noise term
-beyond 192 units (set by the formulas). At 398 units the convolution term is the peak: **about 170 GB, about 175 GB
-if the same 3% overhead applies.** Each added unsorted unit adds 174 MB in memory (2 x 4 bytes x 21.8 M samples) and
+The stored peaks are MiB (`provenance.peak_rss_mb` is `ru_maxrss` / 1024): 138,026 MiB for this run, which is 144.7
+GB (decimal), and 34,810 MiB for the 180 s run, which is 36.5 GB. Against the noise terms (134.0 and 33.2 GB) the
+measured peaks are 8.0% and 10.0% above; against this run's convolution term (119.7 GB) 20.9% above. So the noise
+term is confirmed to within 8-10% at two sizes, not 3%, and the convolution term is not tested at all: it is below the measured peak at 110 units and only exceeds the noise term
+beyond 192 units (set by the formulas). At 398 units the convolution term is the peak: **about 170 GB analytic, about 184 to 187 GB
+with the 8 to 10% overhead measured on the noise term (170.0 x 1.08 and x 1.10).** Each added unsorted unit adds 174 MB in memory (2 x 4 bytes x 21.8 M samples) and
 87 MB in a memmap (Task 5 report). The unsorted population is not included in any figure above. MEArec renders in
 one chunk because chunking makes the jitter copies differ across chunk edges (ruling R8); a chunked render would
 lower the RAM but change the voltage at chunk boundaries.
@@ -384,7 +393,7 @@ Items that affect Phase B's design:
 
 1. **Template diversity.** The library must give nearby units distinct footprints; check the reuse statistics
    before generating any layer (Eric's ruling, ledger). All clusterless gaps stay provisional until then.
-2. **Memory and time of one-chunk rendering.** About 170 GB at 398 units, set by ruling R8; a failed run writes no
+2. **Memory and time of one-chunk rendering.** About 170 GB analytic, 184 to 187 GB with measured overhead, at 398 units, set by ruling R8; a failed run writes no
    manifest because `mearec_stages_s` indexes MEArec print markers and a missing marker raises `KeyError` after the NWB
    is written (marked FIRST for the final review). Fix this before the long runs.
 3. **Seeds.** Template seeds depend on the position among `--models`, so a different model list reshuffles a
