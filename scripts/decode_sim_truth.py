@@ -5,8 +5,8 @@ usage: JAX_PLATFORMS=cpu python scripts/decode_sim_truth.py RUN_DIR FOLD OUT.jso
 
 Two decodes of the held-out contiguous fifth FOLD (0-4) of the session in RUN_DIR, written by
 ``scripts/mearec_generate_session.py``; they read the NWB ``units`` table and position, nothing extracted:
-  oracle  the Poisson likelihood of the units' spikes under the true fields in ``fields.npz`` (target rates;
-          the generator drew spikes at a rate raised for its 2 ms refractory period, the oracle does not), at
+  oracle  the Poisson likelihood of the units' spikes under the true fields in ``fields.npz`` (target rates,
+          which the planted spikes keep after the generator's 2 ms refractory removal), at
           the sorted classifier's place bins, smoothed with that classifier's transitions and initial
           conditions as ``comparison.loop.score_loop_fold`` does.
   sorted  the recipe of the real gio053 sorted decode (``public/decode/decode_public.py gio053 sorted_kde``,

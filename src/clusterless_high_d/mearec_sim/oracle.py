@@ -15,9 +15,10 @@ def oracle_log_likelihood(
 ) -> NDArray[np.float64]:
     """Poisson log likelihood of each time bin's spike counts at each place bin, from the true fields.
 
-    The fields are the target rates written to ``fields.npz``; the generator drew spikes at a rate raised to
-    make up for its 2 ms refractory period, and the oracle ignores that, using the stored rates as they are.
-    Terms that do not depend on position (``log n!``) are left out.
+    The fields are the target rates written to ``fields.npz``. The generator drew spikes at ``rho / (1 - rho
+    tau)`` and then removed those within its 2 ms refractory period ``tau``, which brings the rate back to
+    ``rho`` (exactly for a constant rate, to first order for a field), so the stored rates are the planted
+    spikes' rates. Terms that do not depend on position (``log n!``) are left out.
 
     Parameters
     ----------
