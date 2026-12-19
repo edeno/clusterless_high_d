@@ -4,7 +4,9 @@ Hash and sorted spikes
     :func:`match_to_sorted_units` labels each detection with the sorted unit that has a spike within
     ``tolerance_s`` and ``depth_window_um`` of it (or -1, hash). :func:`spike_information_bits` gives each
     held-out spike's identity information about the animal's position, and :func:`information_rate` sums
-    it over a group of running spikes; :func:`hash_information_share` is the hash's share of the total.
+    it over a group of running spikes; :func:`information_table` gives it for the sorted, hash and
+    amplitude groups, and :func:`hash_information_share` the hash's share of the total. On a simulated
+    recording, :func:`pair_detections_to_planted` gives the true labels.
 Depth
     :func:`group_evidence` sums identity evidence per time bin for groups of spikes (by amplitude and
     depth, :func:`amplitude_depth_groups`); :func:`information_by_depth` decodes the held-out span with
@@ -30,6 +32,7 @@ INFORMATION_BLOCK_S = 10.0
 AMPLITUDE_EDGES_UV = (80.0, 100.0, 150.0)
 DEPTH_EDGES_UM = (1000.0, 2200.0)
 UNIT_DEPTH_EDGES_UM = (0.0, 600.0, 1000.0, 1400.0, 1800.0, 2200.0, 3300.0)
+TABLE_AMPLITUDE_BANDS_UV = ((60, 80), (80, 100), (100, 150), (150, 9999))
 
 
 def match_to_sorted_units(
@@ -96,6 +99,41 @@ def match_to_sorted_units(
         label[near[closer]] = unit
         best[near[closer]] = gap[closer]
     return label
+
+
+def pair_detections_to_planted(
+    detection_time: ArrayLike, planted_time: ArrayLike, tolerance_s: float
+) -> tuple[NDArray[np.bool_], NDArray[np.bool_]]:
+    """Which detections are a planted spike's own detection, and which are within reach of one.
+
+    Each planted spike claims its nearest detection within ``tolerance_s``, so a planted spike
+    accounts for at most one detection; several planted spikes may claim the same one. A detection
+    within reach that no planted spike claims is a second detection of a planted spike.
+
+    Parameters
+    ----------
+    detection_time : ArrayLike, shape (n_detections,)
+        Sorted, seconds.
+    planted_time : ArrayLike, shape (n_planted,)
+        Planted spike times of all units, seconds.
+    tolerance_s : float
+
+    Returns
+    -------
+    paired : NDArray of bool, shape (n_detections,)
+    within_reach : NDArray of bool, shape (n_detections,)
+        A planted spike lies within ``tolerance_s``; implied by ``paired``.
+    """
+    time = np.asarray(detection_time, float)
+    planted = np.sort(np.asarray(planted_time, float))
+    after = np.clip(np.searchsorted(time, planted), 1, len(time) - 1)
+    before = after - 1
+    nearest = np.where(abs(time[after] - planted) < abs(planted - time[before]), after, before)
+    paired = np.zeros(len(time), bool)
+    paired[nearest[abs(time[nearest] - planted) <= tolerance_s]] = True
+    after = np.clip(np.searchsorted(planted, time), 1, len(planted) - 1)
+    gap = np.minimum(abs(planted[after] - time), abs(time - planted[after - 1]))
+    return paired, gap <= tolerance_s
 
 
 def near_sorted_detection(
@@ -233,9 +271,12 @@ def information_rate(
     Returns
     -------
     (bits per spike, standard error, bits/s, spikes/s)
+        An empty group has NaN bits per spike and standard error, and zero rates.
     """
     bits = np.asarray(bits, float)
     group = np.asarray(group, bool)
+    if not group.any():
+        return (np.nan, np.nan, 0.0, 0.0)
     block = (np.asarray(spike_time, float) // block_seconds).astype(int)
     index = np.unique(block[group], return_inverse=True)[1]
     total, count = np.bincount(index, bits[group]), np.bincount(index)
@@ -247,6 +288,58 @@ def information_rate(
         float(bits[group].sum() / running_seconds),
         float(group.sum() / running_seconds),
     )
+
+
+def information_table(
+    bits: ArrayLike,
+    is_sorted: ArrayLike,
+    near_sorted: ArrayLike,
+    amplitude_uv: ArrayLike,
+    running: ArrayLike,
+    spike_time: ArrayLike,
+    running_seconds: float,
+) -> dict[str, tuple[float, float, float, float]]:
+    """:func:`information_rate` of the running spikes in each group of the hash information table.
+
+    The groups are ``all`` (every spike of positive amplitude), ``sorted``, ``hash``, ``hash, not
+    near a sorted spike``, and ``sorted LOW-HIGH`` / ``hash LOW-HIGH`` for the amplitude bands
+    ``TABLE_AMPLITUDE_BANDS_UV`` (``[LOW, HIGH)`` uV).
+
+    Parameters
+    ----------
+    bits : ArrayLike, shape (n_spikes,)
+        :func:`spike_information_bits`.
+    is_sorted : ArrayLike of bool, shape (n_spikes,)
+    near_sorted : ArrayLike of bool, shape (n_spikes,)
+        :func:`near_sorted_detection`.
+    amplitude_uv : ArrayLike, shape (n_spikes,)
+    running : ArrayLike of bool, shape (n_spikes,)
+    spike_time, running_seconds
+        As :func:`information_rate`.
+
+    Returns
+    -------
+    dict
+        Group name to :func:`information_rate`, every group listed even when empty.
+    """
+    is_sorted = np.asarray(is_sorted, bool)
+    near_sorted = np.asarray(near_sorted, bool)
+    amplitude = np.asarray(amplitude_uv, float)
+    running = np.asarray(running, bool)
+    groups = {
+        "all": amplitude > 0,
+        "sorted": is_sorted,
+        "hash": ~is_sorted,
+        "hash, not near a sorted spike": ~is_sorted & ~near_sorted,
+    }
+    for low, high in TABLE_AMPLITUDE_BANDS_UV:
+        band = (amplitude >= low) & (amplitude < high)
+        groups[f"sorted {low}-{high}"] = is_sorted & band
+        groups[f"hash {low}-{high}"] = ~is_sorted & band
+    return {
+        name: information_rate(bits, group & running, spike_time, running_seconds)
+        for name, group in groups.items()
+    }
 
 
 def hash_information_share(

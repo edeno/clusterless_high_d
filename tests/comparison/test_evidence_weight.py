@@ -1,7 +1,9 @@
 """The best evidence weight is about 1 for independent spikes under the true model, and the port
 reproduces ``public/shank/dependence.py``'s log on real gio053 from the stored fit."""
 
+import importlib.util
 import re
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -9,7 +11,9 @@ import pytest
 from clusterless_high_d.comparison.evidence_weight import (
     WINDOWS_S,
     best_evidence_weight,
+    dependence_subsets,
     dependence_table,
+    identity_evidence,
     lap_index,
     shuffle_blocks,
     shuffle_by_lap,
@@ -21,6 +25,7 @@ from clusterless_high_d.comparison.evidence_weight import (
 from .conftest import GIO053_SHANK, real_gio053
 
 BIN = 0.002
+SIM_DIAGNOSTICS = Path(__file__).parents[2] / "scripts" / "sim_diagnostics.py"
 
 
 def simulate_independent(
@@ -175,6 +180,59 @@ def test_spikes_outside_running_time_are_refused(independent):
         )
 
 
+def test_a_window_set_without_spikes_has_no_weight_and_no_information(independent):
+    s = independent
+    none = np.zeros(len(s["spike_bin"]), bool)
+    weight = best_evidence_weight(
+        s["evidence"][none], s["spike_bin"][none], s["running"], s["bin_position"], BIN
+    )
+    for best, bits in weight.values():
+        assert np.isnan(best)
+        assert bits == 0
+
+
+def test_dependence_subsets_are_the_logged_bands():
+    amplitude = np.array([55.0, 79.9, 80.0, 100.0, 300.0])
+    depth = np.array([999.0, 1000.0, 2199.0, 2200.0, 500.0])
+    subsets = dependence_subsets(amplitude, depth)
+    assert list(subsets) == ["60-80 uV", "100+ uV", "0-1 mm", "1-2.2 mm"]
+    np.testing.assert_array_equal(subsets["60-80 uV"], [True, True, False, False, False])
+    np.testing.assert_array_equal(subsets["100+ uV"], [False, False, False, True, True])
+    np.testing.assert_array_equal(subsets["0-1 mm"], [True, False, False, False, True])
+    np.testing.assert_array_equal(subsets["1-2.2 mm"], [False, True, True, False, False])
+
+
+@pytest.fixture(scope="module")
+def sim_diagnostics():
+    spec = importlib.util.spec_from_file_location("sim_diagnostics", SIM_DIAGNOSTICS)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_sim_diagnostics_scores_the_real_formula_by_default(sim_diagnostics):
+    """By default the simulation's evidence is the real tests' ``log f - log Lambda`` (no background,
+    no rate floor); ``--background package`` adds the package's ``beta q(m)`` and rate floor."""
+    from non_local_detector.likelihoods.common import RATE_EPS_HZ
+
+    rng = np.random.default_rng(0)
+    log_f = rng.normal(size=(5, 4))
+    log_background = rng.normal(size=5) - 3
+    log_rate_maps = rng.normal(size=(3, 4))
+    args = sim_diagnostics.build_parser().parse_args(["d", "2", "c", "r", "e", "o.json"])
+    assert args.background == "none"
+
+    f, total = sim_diagnostics.evidence_terms(log_f, log_background, log_rate_maps, "none")
+    np.testing.assert_array_equal(f, log_f)
+    np.testing.assert_array_equal(total, total_rate(log_rate_maps))
+    np.testing.assert_array_equal(
+        identity_evidence(f, total), (log_f - np.log(total_rate(log_rate_maps))).astype(np.float32)
+    )
+    f, total = sim_diagnostics.evidence_terms(log_f, log_background, log_rate_maps, "package")
+    np.testing.assert_array_equal(f, np.logaddexp(log_f, log_background[:, None]))
+    np.testing.assert_array_equal(total, total_rate(log_rate_maps) + RATE_EPS_HZ)
+
+
 ROW = re.compile(r"^(\S.*?)\s{2,}(\d\.\d\d \(\d+\.\d\d b\)(?: \| \d\.\d\d \(\d+\.\d\d b\))*)$")
 LOG_NAMES = {
     "real": "real",
@@ -219,7 +277,7 @@ def test_reproduces_real_dependence_log(gio053_fold2, gio053_l10_fold2):
     assert np.mean(fit["component"] == original_component) > 0.999
 
     # dependence.py scores ident = LF - log Lambda as float32
-    evidence = (fit["log_intensity"] - np.log(total_rate(fit["log_rate_maps"]))).astype(np.float32)
+    evidence = identity_evidence(fit["log_intensity"], total_rate(fit["log_rate_maps"]))
     amplitude = span["held_amplitude"][running]
     depth = span["depth"][span["is_held"]][running]
     rows = dependence_table(
@@ -230,12 +288,7 @@ def test_reproduces_real_dependence_log(gio053_fold2, gio053_l10_fold2):
         lap_index(span["animal"]),
         original_component,
         fit["log_rate_maps"],
-        subsets={
-            "60-80 uV": amplitude < 80,
-            "100+ uV": amplitude >= 100,
-            "0-1 mm": depth < 1000,
-            "1-2.2 mm": (depth >= 1000) & (depth < 2200),
-        },
+        subsets=dependence_subsets(amplitude, depth),
     )
     assert set(rows) == set(log)
     for name, cells in log.items():

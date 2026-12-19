@@ -88,6 +88,46 @@ def total_rate(log_rate_maps: ArrayLike) -> NDArray[np.float64]:
     return np.exp(np.asarray(log_rate_maps, float)).sum(axis=0)
 
 
+def identity_evidence(log_intensity: ArrayLike, total_rate_hz: ArrayLike) -> NDArray[np.float32]:
+    """Each spike's identity evidence ``log f(m, x) - log Lambda(x)``, as float32.
+
+    Parameters
+    ----------
+    log_intensity : ArrayLike, shape (n_spikes, n_bins)
+        ``log f(m, x)`` (:func:`spike_log_intensity`).
+    total_rate_hz : ArrayLike, shape (n_bins,)
+        ``Lambda(x)`` (:func:`total_rate`).
+
+    Returns
+    -------
+    NDArray, shape (n_spikes, n_bins)
+    """
+    return (np.asarray(log_intensity) - np.log(np.asarray(total_rate_hz, float))).astype(np.float32)
+
+
+def dependence_subsets(
+    amplitude_uv: ArrayLike, depth_um: ArrayLike
+) -> dict[str, NDArray[np.bool_]]:
+    """The spike subsets scored beside all spikes: two amplitude bands and two depth bands.
+
+    ``60-80 uV`` is every spike under 80 uV (detections start at 60 uV), ``100+ uV`` at least
+    100 uV, ``0-1 mm`` under 1000 um and ``1-2.2 mm`` from 1000 to under 2200 um.
+
+    Parameters
+    ----------
+    amplitude_uv, depth_um : ArrayLike, shape (n_spikes,)
+        Peak amplitude and peak-contact depth of each spike.
+    """
+    amplitude = np.asarray(amplitude_uv, float)
+    depth = np.asarray(depth_um, float)
+    return {
+        "60-80 uV": amplitude < 80,
+        "100+ uV": amplitude >= 100,
+        "0-1 mm": depth < 1000,
+        "1-2.2 mm": (depth >= 1000) & (depth < 2200),
+    }
+
+
 def lap_index(position: ArrayLike, jump_cm: float = LAP_JUMP_CM) -> NDArray[np.intp]:
     """Lap number of every sample of a loop path; a lap ends where the position falls by more than ``jump_cm``.
 
@@ -142,9 +182,12 @@ def best_evidence_weight(
     Returns
     -------
     dict
-        Window length (s) to ``(best weight, bits about position per window at it)``.
+        Window length (s) to ``(best weight, bits about position per window at it)``. With no spikes
+        the weight is undefined (NaN) and the information 0.
     """
     evidence = np.asarray(log_likelihood_per_spike)
+    if len(evidence) == 0:
+        return {float(window_s): (np.nan, 0.0) for window_s in windows_s}
     running = np.asarray(running, bool)
     bin_position = np.asarray(bin_position)
     weights = np.asarray(weights, float)

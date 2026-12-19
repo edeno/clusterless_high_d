@@ -15,9 +15,11 @@ from clusterless_high_d.comparison.depth_and_hash import (
     hash_information_share,
     information_by_depth,
     information_rate,
+    information_table,
     map_agreement_by_depth,
     match_to_sorted_units,
     near_sorted_detection,
+    pair_detections_to_planted,
     spike_information_bits,
     training_occupancy,
 )
@@ -99,6 +101,30 @@ def test_hash_share_on_simulated_spikes(place_and_flat_spikes):
     expected = (p * np.log2(p / p.sum(1, keepdims=True) / p.sum(0, keepdims=True))).sum()
     mean, error, _, _ = share["sorted"]
     assert abs(mean - expected) < 3 * error  # target
+
+
+def test_pair_detections_to_planted_gives_each_planted_spike_one_detection():
+    planted = np.array([1.0, 2.0, 3.0, 3.0002])
+    # 1.0: a main detection and an earlier double; 2.0: none in reach; 3.0 and 3.0002 claim the
+    # same detection; 5.0 is unexplained
+    detections = np.array([0.9997, 1.00003, 2.0007, 3.0001, 5.0])
+    paired, near = pair_detections_to_planted(detections, planted, tolerance_s=5e-4)
+    np.testing.assert_array_equal(paired, [False, True, False, True, False])
+    np.testing.assert_array_equal(near, [True, True, False, True, False])
+
+
+def test_information_table_reports_empty_groups_without_rates():
+    amplitude = np.array([70.0, 90.0, 120.0, 200.0, 75.0])
+    is_sorted = np.array([True, True, False, False, False])
+    near = np.array([False, False, True, False, False])
+    bits = np.array([1.0, 2.0, 0.5, 0.25, 0.0])
+    table = information_table(
+        bits, is_sorted, near, amplitude, np.ones(5, bool), np.arange(5.0), 2.0
+    )
+    assert table["all"] == information_rate(bits, np.ones(5, bool), np.arange(5.0), 2.0)
+    assert table["hash, not near a sorted spike"][3] == 1.0  # two spikes over 2 s
+    mean, error, per_second, per_second_spikes = table["sorted 150-9999"]
+    assert np.isnan(mean) and np.isnan(error) and per_second == 0 and per_second_spikes == 0
 
 
 def test_information_rate_counts_only_its_group():
@@ -258,24 +284,6 @@ def parse_information_log(path) -> tuple[dict[str, tuple[str, ...]], dict[str, s
     return table, shares
 
 
-def information_table(bits, label, echo, amplitude, running, time, running_seconds):
-    is_sorted = label >= 0
-    groups = {
-        "all": amplitude > 0,
-        "sorted": is_sorted,
-        "hash": ~is_sorted,
-        "hash, not near a sorted spike": ~is_sorted & ~echo,
-    }
-    for low, high in ((60, 80), (80, 100), (100, 150), (150, 9999)):
-        band = (amplitude >= low) & (amplitude < high)
-        groups[f"sorted {low}-{high}"] = is_sorted & band
-        groups[f"hash {low}-{high}"] = ~is_sorted & band
-    return {
-        name: information_rate(bits, group & running, time, running_seconds)
-        for name, group in groups.items()
-    }
-
-
 def assert_table_matches(table, printed, boundary_cells=None):
     boundary_cells = boundary_cells or {}
     assert set(table) == set(printed)
@@ -347,7 +355,7 @@ def test_reproduces_real_hash_info_logs(gio053_fold2, gio053_labels, gio053_l10_
     assert f"{(label >= 0).mean():.3f}" == shares["sorted"]
     assert f"{(labels['chance'] >= 0).mean():.3f}" == shares["chance"]
     assert f"{echo[label < 0].mean():.3f}" == shares["echo"]
-    args = (label[held], echo[held], span["held_amplitude"], running, t, running_seconds)
+    args = (label[held] >= 0, echo[held], span["held_amplitude"], running, t, running_seconds)
     assert_table_matches(information_table(stored_1280["bits"], *args), printed)
     share = hash_information_share(
         stored_1280["bits"], label[held] >= 0, running, t, running_seconds

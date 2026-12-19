@@ -1,6 +1,7 @@
 """Evidence weight, hash share and depth diagnostics of a simulated gio053 session's clusterless fit.
 
 usage: JAX_PLATFORMS=cpu python scripts/sim_diagnostics.py DATASET FOLD CANDIDATE RUN_DIR EXTRACTION_DIR OUT.json
+       [--background {none,package}]
 
 DATASET is the whole-shank registry entry (one electrode) of a simulated session, FOLD its
 ``HeldOutSplit`` fold, CANDIDATE the clusterless probe mixture to fit (on CPU) as ``scripts/decode_loop.py``
@@ -8,17 +9,22 @@ does. RUN_DIR holds the simulation's NWB, whose ``units`` table is the planted t
 (``scripts/decode_sim_truth.py`` reads it); EXTRACTION_DIR its extraction, with
 ``unit_match_by_channel.json``. Writes OUT.json:
 
-``evidence_check``   the summed per-spike evidence plus the count term against the package's likelihood
-                     of the held-out run (largest per-bin deviation from a constant). The evidence
-                     includes the package's background ``beta q(m)``, which the real-data originals left out.
+``evidence_formula`` the identity evidence scored. ``--background none`` (default) is the real-data
+                     originals' ``log f(m, x) - log Lambda(x)``, the one the reproduction tests check;
+                     ``package`` is the package likelihood's ``log[f + beta q(m)] - log[Lambda + eps]``.
+``evidence_check``   the package-formula evidence summed per bin plus the count term against the package's
+                     likelihood of the held-out run (largest per-bin deviation from a constant).
 ``dependence``       :func:`comparison.evidence_weight.dependence_table` of held-out running spikes, seed 0.
+``truth_labels``     shares of detections paired one-to-one with a planted spike within 0.5 ms
+                     (:func:`comparison.depth_and_hash.pair_detections_to_planted`), second detections of a
+                     planted spike, and detections with no planted spike in reach.
 ``hash``             per label, the information table of ``public/shank/hash_info.py`` and the hash share:
-                     ``truth`` = a planted spike within 0.5 ms (``scripts/sim_truth_report.py``), ``matched`` =
-                     the real data's rule (:func:`comparison.depth_and_hash.match_to_sorted_units`).
-``depth``            decodes with parts of the shank left out (clusterless, and sorted units with true
+                     ``truth`` = paired with a planted spike, ``matched`` = the real data's rule
+                     (:func:`comparison.depth_and_hash.match_to_sorted_units`).
+``depth``            decodes with parts of the shank left out (clusterless, and the matched units with true
                      identities fitted with ``sorted_spikes_kde`` on the same training bins), each depth
                      band's share of running spikes and of identity information, and training-lap map
-                     agreement of the planted units by depth.
+                     agreement of the matched units by depth. Unit depths are the matching's ``peak_y_um``.
 """
 
 import argparse
@@ -42,14 +48,18 @@ from clusterless_high_d.comparison.depth_and_hash import (  # noqa: E402
     hash_information_share,
     information_by_depth,
     information_rate,
+    information_table,
     map_agreement_by_depth,
     match_to_sorted_units,
     near_sorted_detection,
+    pair_detections_to_planted,
     spike_information_bits,
     training_occupancy,
 )
 from clusterless_high_d.comparison.evidence_weight import (  # noqa: E402
+    dependence_subsets,
     dependence_table,
+    identity_evidence,
     lap_index,
     spike_log_intensity,
     total_rate,
@@ -62,32 +72,40 @@ from clusterless_high_d.mearec_sim.provenance import file_digest  # noqa: E402
 RUN_SPEED = 4.0
 MIN_UNIT_SPIKES = 50
 DEPTH_BANDS_UM = ((0.0, 1000.0), (1000.0, 2200.0), (2200.0, np.inf))
-SUBSETS = {"60-80 uV": (60, 80, 0, np.inf), "100+ uV": (100, np.inf, 0, np.inf)}
-SUBSETS |= {"0-1 mm": (0, np.inf, 0, 1000), "1-2.2 mm": (0, np.inf, 1000, 2200)}
+EVIDENCE_FORMULAS = {
+    "none": "log f(m, x) - log Lambda(x)",
+    "package": "log[f(m, x) + beta q(m)] - log[Lambda(x) + RATE_EPS_HZ]",
+}
 
 
-def information_table(bits, is_sorted, near, amplitude, running, spike_time, running_seconds):
-    """``hash_info.py``'s rows: all, sorted, hash, hash not near a sorted spike, and by amplitude."""
-    groups = {"all": np.ones_like(running), "sorted": is_sorted, "hash": ~is_sorted}
-    groups["hash, not near a sorted spike"] = ~is_sorted & ~near
-    for low, high in ((60, 80), (80, 100), (100, 150), (150, 9999)):
-        band = (amplitude >= low) & (amplitude < high)
-        groups[f"sorted {low}-{high}"] = is_sorted & band
-        groups[f"hash {low}-{high}"] = ~is_sorted & band
-    return {
-        name: dict(
-            zip(
-                ("bits_per_spike", "se", "bits_per_s", "spikes_per_s"),
-                information_rate(bits, group & running, spike_time, running_seconds),
-                strict=True,
-            )
-        )
-        for name, group in groups.items()
-        if (group & running).any()
-    }
+def evidence_terms(
+    log_intensity: np.ndarray,
+    log_background: np.ndarray,
+    log_rate_maps: np.ndarray,
+    background: str,
+) -> tuple[np.ndarray, np.ndarray]:
+    """``log f(m, x)`` and ``Lambda(x)`` of the chosen evidence formula.
+
+    Parameters
+    ----------
+    log_intensity : ndarray, shape (n_spikes, n_bins)
+        The mixture's mark intensity, without background.
+    log_background : ndarray, shape (n_spikes,)
+        The package's ``log beta q(m)``.
+    log_rate_maps : ndarray, shape (n_components, n_bins)
+    background : {"none", "package"}
+    """
+    if background == "none":
+        return log_intensity, total_rate(log_rate_maps)
+    from non_local_detector.likelihoods.common import RATE_EPS_HZ
+
+    return (
+        np.logaddexp(log_intensity, log_background[:, None]),
+        total_rate(log_rate_maps) + RATE_EPS_HZ,
+    )
 
 
-def main() -> None:
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("dataset")
     parser.add_argument("fold", type=int)
@@ -96,10 +114,15 @@ def main() -> None:
     parser.add_argument("extraction_dir", type=Path)
     parser.add_argument("out", type=Path)
     parser.add_argument("--registry", default="configs/comparison_datasets.yaml")
-    args = parser.parse_args()
+    parser.add_argument("--background", choices=tuple(EVIDENCE_FORMULAS), default="none")
+    return parser
+
+
+def main() -> None:
+    args = build_parser().parse_args()
     import jax
     import non_local_detector as nld
-    from non_local_detector.likelihoods.common import LOG_RATE_EPS_HZ, RATE_EPS_HZ
+    from non_local_detector.likelihoods.common import LOG_RATE_EPS_HZ
     from non_local_detector.likelihoods.mark_reference import background_log_intensity
     from non_local_detector.time_edges import time_edges_from_centers
 
@@ -147,39 +170,49 @@ def main() -> None:
     spike_bin = np.searchsorted(edges, t[held], "right") - 1
     running_spike = running[spike_bin]
 
-    # identity evidence of every held-out spike with the package's background beta q(m), checked
-    # against the package's likelihood
+    # identity evidence of every held-out spike under the chosen formula; the package formula's is
+    # checked against the package's likelihood
     log_background = background_log_intensity(
         classifier.mark_reference_[0], marks[held], LOG_RATE_EPS_HZ
     )
-    log_f, component = spike_log_intensity(mixture, log_rate_maps, marks[held], log_background)
-    total = total_rate(log_rate_maps) + RATE_EPS_HZ
-    identity = log_f - np.log(total)
+    log_mixture, component = spike_log_intensity(mixture, log_rate_maps, marks[held])
+    package_f, package_total = evidence_terms(log_mixture, log_background, log_rate_maps, "package")
     package = np.asarray(
         classifier.compute_log_likelihood(None, None, [t[held]], [marks[held]], time_edges=edges),
         float,
     )[:, :n_bins]
     ours = np.zeros((len(run), n_bins))
-    np.add.at(ours, spike_bin, identity)
+    np.add.at(ours, spike_bin, package_f - np.log(package_total))
     count = np.bincount(spike_bin, minlength=len(run))
-    ours += np.outer(count, np.log(total)) - total * recording.bin_seconds
+    ours += np.outer(count, np.log(package_total)) - package_total * recording.bin_seconds
     deviation = ours - package
     deviation -= deviation.mean(axis=1, keepdims=True)
+    log_f, total = evidence_terms(log_mixture, log_background, log_rate_maps, args.background)
+    identity = identity_evidence(log_f, total)
 
     # labels; the real data's rule takes units with spikes strictly inside the decode grid's span
     units, _, _, _, _, _, truth_inputs = read_session(args.run_dir)
     half = recording.bin_seconds / 2
     window = (recording.time[0] - half, recording.time[-1] + half)
     planted = np.sort(np.concatenate(units))
-    is_truth = _count_within(planted, t, -TOL_S, TOL_S) > 0
+    is_truth, in_reach = pair_detections_to_planted(t, planted, TOL_S)
+    truth_labels = {
+        "tolerance_s": TOL_S,
+        "paired": float(is_truth.mean()),
+        "second_detection": float((in_reach & ~is_truth).mean()),
+        "no_planted_spike": float((~in_reach).mean()),
+        "any_planted_spike_within_tolerance": float(
+            (_count_within(planted, t, -TOL_S, TOL_S) > 0).mean()
+        ),
+    }
     match_file = args.extraction_dir / "unit_match_by_channel.json"
-    info = json.loads(match_file.read_text())
+    matched_units = json.loads(match_file.read_text())["units"]
     matched = match_to_sorted_units(
         t,
         depth,
-        [units[r["unit"]] + r["trough_lag_samples"] / 30000 for r in info["units"]],
-        [r["peak_y_um"] for r in info["units"]],
-        [r["unit"] for r in info["units"]],
+        [units[r["unit"]] + r["trough_lag_samples"] / 30000 for r in matched_units],
+        [r["peak_y_um"] for r in matched_units],
+        [r["unit"] for r in matched_units],
         window,
     )
     labels = {"truth": is_truth, "matched": matched >= 0}
@@ -199,20 +232,18 @@ def main() -> None:
         hash_out[name] = {
             "sorted_fraction_all_spikes": float(is_sorted.mean()),
             "hash_share": float(share["hash_share"]),
-            "table": information_table(
-                bits, is_sorted[held], near, held_amp, running_spike, held_t, running_seconds
-            ),
+            "table": {
+                name: dict(
+                    zip(("bits_per_spike", "se", "bits_per_s", "spikes_per_s"), row, strict=True)
+                )
+                for name, row in information_table(
+                    bits, is_sorted[held], near, held_amp, running_spike, held_t, running_seconds
+                ).items()
+            },
         }
 
     # dependence
     r = running_spike
-    subsets = {
-        name: (held_amp[r] >= a0)
-        & (held_amp[r] < a1)
-        & (held_depth[r] >= d0)
-        & (held_depth[r] < d1)
-        for name, (a0, a1, d0, d1) in SUBSETS.items()
-    }
     rows = dependence_table(
         identity[r],
         spike_bin[r],
@@ -221,7 +252,7 @@ def main() -> None:
         lap_index(animal),
         component[r],
         log_rate_maps,
-        subsets={k: v for k, v in subsets.items() if v.any()},
+        subsets=dependence_subsets(held_amp[r], held_depth[r]),
         bin_seconds=recording.bin_seconds,
     )
     dependence = {
@@ -229,10 +260,12 @@ def main() -> None:
         for name, row in rows.items()
     }
 
-    # depth
-    unit_depth = np.asarray(_unit_column(args.run_dir, "peak_y_um"), float)
+    # depth, from the matched units as the real data has them
+    unit_index = [r["unit"] for r in matched_units]
+    unit_depth = np.array([r["peak_y_um"] for r in matched_units], float)
     on_session = [s[on_grid(s, recording.time, recording.bin_seconds)] for s in units]
-    keep_units = [i for i, s in enumerate(on_session) if len(s) >= MIN_UNIT_SPIKES]
+    keep = [j for j, i in enumerate(unit_index) if len(on_session[i]) >= MIN_UNIT_SPIKES]
+    keep_units = [unit_index[j] for j in keep]
     sorted_model = nld.ContFragSortedSpikesClassifier(
         environments=recording.make_environment(),
         sorted_spikes_algorithm="sorted_spikes_kde",
@@ -260,7 +293,7 @@ def main() -> None:
         evidence,
         np.asarray(sorted_encoding["place_fields"]),
         unit_counts,
-        unit_depth[keep_units],
+        unit_depth[keep],
         transition,
         initial / initial.sum(),
         centers,
@@ -273,7 +306,7 @@ def main() -> None:
     bands = []
     for low, high in DEPTH_BANDS_UM:
         band = running_spike & (held_depth >= low) & (held_depth < high)
-        rate = information_rate(bits, band, held_t, running_seconds) if band.any() else (0, 0, 0, 0)
+        rate = information_rate(bits, band, held_t, running_seconds)
         bands.append(
             {
                 "low_um": low,
@@ -287,7 +320,7 @@ def main() -> None:
         cache["xy"][:, 0],
         cache["speed"],
         (recording.time[run[0]], recording.time[run[-1]]),
-        units,
+        [units[i] for i in unit_index],
         unit_depth,
         loop_length=loop_length,
     )
@@ -303,7 +336,9 @@ def main() -> None:
         "n_running_spikes": int(running_spike.sum()),
         "running_seconds": float(running_seconds),
         "n_laps_held": int(lap_index(animal).max() + 1),
+        "evidence_formula": EVIDENCE_FORMULAS[args.background],
         "evidence_check": {"max_abs_deviation_nats": float(np.abs(deviation).max())},
+        "truth_labels": truth_labels,
         "dependence": dependence,
         "hash": hash_out,
         "depth": {
@@ -328,6 +363,7 @@ def main() -> None:
     )
     for name in ("real", "independent", "blocks", "by_lap", "model"):
         print(f"{name:12s}", {w: round(v["weight"], 2) for w, v in dependence[name].items()})
+    print("truth labels:", truth_labels)
     for name, h in hash_out.items():
         print(f"hash share ({name}): {h['hash_share']:.3f}")
     print(
@@ -338,14 +374,6 @@ def main() -> None:
         "| leave out bottom",
         decodes["leave out bottom"],
     )
-
-
-def _unit_column(run_dir: Path, column: str) -> np.ndarray:
-    """One column of the simulated NWB's ``units`` table."""
-    import h5py
-
-    with h5py.File(next(run_dir.glob("*.nwb")), "r") as f:
-        return f[f"units/{column}"][:]
 
 
 if __name__ == "__main__":
