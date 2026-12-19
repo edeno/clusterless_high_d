@@ -1,4 +1,4 @@
-"""Simulated clusterless recordings for the comparison tests (no Spyglass, no real data)."""
+"""Simulated clusterless recordings for the comparison tests, and real gio053 inputs on the lab hosts."""
 
 from __future__ import annotations
 
@@ -142,3 +142,98 @@ def mark_glm(recording, split):
 
     detector, _ = fit_detector(parse_candidate("markglm:3"), recording, split)
     return detector
+
+
+# Real gio053 (DANDI 000053) inputs of the diagnostics' reproduction tests, on the lab hosts only.
+PUBLIC = Path("/cumulus/edeno/lowocc/benchmark/public")
+GIO053_SHANK = PUBLIC / "shank"
+GIO053_CACHE = GIO053_SHANK / "session_r260" / "cache_thr60.npz"
+real_gio053 = pytest.mark.skipif(
+    not GIO053_CACHE.exists(), reason="the real gio053 session is on the lab hosts"
+)
+
+
+@pytest.fixture(scope="session")
+def gio053_fold2() -> dict:
+    """Held-out fold 2 of the whole-shank gio053 session on the grid of ``public/decode/decode_public.py``.
+
+    That script's bins are ``pt[0] + k / 500`` for ``k`` up to ``floor((pt[-1] - pt[0]) * 500)``, held out
+    by contiguous fifths; a spike's bin is the one whose ``[start, stop)`` holds it; the animal's position
+    in a bin is the nearest tracking sample to its centre. Arrays of ``held_*`` are per held-out spike.
+    """
+    from non_local_detector import Environment
+
+    from clusterless_high_d.comparison.data import track_graph_from_arrays
+
+    cache = np.load(GIO053_CACHE)
+    pt, xy, speed = cache["time"], cache["xy"], cache["speed"]
+    n_bins = int(np.floor((pt[-1] - pt[0]) * 500 + 1e-9))
+    edges = pt[0] + np.arange(n_bins + 1) / 500
+    lo, hi = 2 * n_bins // 5, 3 * n_bins // 5
+    held = edges[lo : hi + 1]
+    centers = (held[:-1] + held[1:]) / 2
+    t = cache["times_0"]
+    inside = (t >= edges[0]) & (t < edges[-1])
+    t = t[inside]
+    channel = cache["channel_0"][inside]
+    depth = cache["contact_locations_0"][:, 1][channel]
+    marks = cache["marks_0"]
+    is_held = (t >= held[0]) & (t < held[-1])
+    rows = np.flatnonzero(inside)[is_held]
+    held_marks = marks[rows]
+    amplitude = np.zeros(len(t), np.float32)
+    amplitude[is_held] = -held_marks[np.arange(len(rows)), channel[is_held]]
+    del marks
+    near = np.clip(np.searchsorted(pt, centers), 1, len(pt) - 1)
+    near -= (centers - pt[near - 1]) < (pt[near] - centers)
+    graph = track_graph_from_arrays(cache["node_positions"], cache["edges"])
+    env = Environment(
+        place_bin_size=3.0,
+        track_graph=graph,
+        edge_order=[tuple(map(int, e)) for e in cache["linear_edge_order"]],
+        edge_spacing=0.0,
+    ).fit_place_grid(position=xy)
+    place_bin_centers = np.asarray(env.place_bin_centers_)[:, 0]
+    animal = xy[near, 0]
+    spike_bin = np.clip(np.searchsorted(held, t[is_held], "right") - 1, 0, len(centers) - 1)
+    return {
+        "position_time": pt,
+        "position": xy[:, 0],
+        "speed": speed,
+        "window": (edges[0], edges[-1]),
+        "held": held,
+        "centers": centers,
+        "time": t,
+        "depth": depth,
+        "is_held": is_held,
+        "held_marks": held_marks,
+        "held_amplitude": amplitude[is_held],
+        "held_bin": spike_bin,
+        "animal": animal,
+        "running": speed[near] > 4,
+        "place_bin_centers": place_bin_centers,
+        "bin_position": np.abs(np.subtract.outer(animal, place_bin_centers)).argmin(1),
+    }
+
+
+@pytest.fixture(scope="session")
+def gio053_l10_fold2(gio053_fold2) -> dict:
+    """The stored fold-2 whole-shank fit with the 10 cm prior (``l10_f2_K640.pkl``, 640 Gaussians) and
+    the mark intensity of every held-out spike in a running bin under it."""
+    import pickle
+
+    from clusterless_high_d.comparison.evidence_weight import spike_log_intensity
+
+    with open(GIO053_SHANK / "l10_f2_K640.pkl", "rb") as handle:
+        fit = pickle.load(handle)
+    log_rate_maps = np.asarray(fit["log_rate_maps"], float).T  # stored (n_bins, K)
+    running_spike = gio053_fold2["running"][gio053_fold2["held_bin"]]
+    log_intensity, component = spike_log_intensity(
+        fit["mixture"], log_rate_maps, gio053_fold2["held_marks"][running_spike]
+    )
+    return {
+        "log_rate_maps": log_rate_maps,
+        "running_spike": running_spike,
+        "log_intensity": log_intensity,
+        "component": component,
+    }
